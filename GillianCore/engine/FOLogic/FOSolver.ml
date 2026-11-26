@@ -124,6 +124,7 @@ let get_axioms (fs : Expr.Set.t) (_ : Type_env.t) : Expr.Set.t =
 
 let simplify_pfs_and_gamma
     ?(matching = false)
+    ?on_false
     ?relevant_info
     (fs : Expr.t list)
     (gamma : Type_env.t) : Expr.Set.t * Type_env.t * SESubst.t =
@@ -148,7 +149,7 @@ let simplify_pfs_and_gamma
         (pfs, Type_env.filter_vars gamma names)
     | _ -> (PFS.of_list fs, Type_env.copy gamma)
   in
-  let subst, _ = Simplifications.simplify_pfs_and_gamma ~matching pfs gamma in
+  let subst, _ = Simplifications.simplify_pfs_and_gamma ~matching ?on_false pfs gamma in
   let fs_lst = PFS.to_list pfs in
   let fs_set = Expr.Set.of_list fs_lst in
   (fs_set, gamma, subst)
@@ -402,7 +403,7 @@ let finite_number_bound_pair ~original_fs ~original_gamma formulae gamma goal =
 
 let check_satisfiability
     ?(matching = false)
-    ?time:_
+    ?time
     ?relevant_info
     (fs : Expr.t list)
     (gamma : Type_env.t) : bool =
@@ -417,11 +418,35 @@ let check_satisfiability
     (* let t = if time = "" then 0. else Unix.gettimeofday () in *)
     L.verbose (fun m -> m "Entering FOSolver.check_satisfiability");
     let original_fs = fs and original_gamma = gamma in
-    let fs, gamma, _ = simplify_pfs_and_gamma ?relevant_info ~matching fs gamma in
+    let input_path =
+      if time = Some "SState: assume_a: Produce: final legacy check" then
+        Sys.getenv_opt "GILLIAN_FINAL_SAT_FALSE_INPUT"
+      else None
+    in
+    let first_false = ref None in
+    let on_false = Option.map (fun _ reason pair ->
+        if Option.is_none !first_false then first_false := Some (reason, pair)) input_path in
+    let rejected stage =
+      Option.iter (fun path ->
+        try
+          let reason, pair = Option.value !first_false ~default:("unavailable", None) in
+          let fact, truncated = match pair with
+            | Some (original, _) -> true_goal_false_excerpt original
+            | None -> ("", false)
+          in
+          L.normal (fun m -> m "FINAL_SAT_FALSE stage=%s reason=%S fact=%S truncated=%b"
+              stage reason fact truncated);
+          if not (Sys.file_exists path) then
+            save_true_goal_false_input path ~matching ~existentials:SS.empty
+              ~left:(PFS.of_list original_fs) ~right:[Expr.true_] ~gamma:original_gamma
+        with _ -> ()) input_path;
+      false
+    in
+    let fs, gamma, _ = simplify_pfs_and_gamma ?relevant_info ?on_false ~matching fs gamma in
     let axioms = get_axioms fs gamma in
     let fs = Expr.Set.union fs axioms in
     if Expr.Set.is_empty fs then true
-    else if Expr.Set.mem Expr.false_ fs then false
+    else if Expr.Set.mem Expr.false_ fs then rejected "simplification"
     else
       let result =
         try
@@ -488,7 +513,7 @@ let check_satisfiability
       (* if time <> "" then
          Utils.Statistics.update_statistics ("FOS: CheckSat: " ^ time)
            (Unix.gettimeofday () -. t); *)
-      result
+      if result then true else rejected "solver"
     )
 
 let sat ~matching ~pfs ~gamma formula : bool =

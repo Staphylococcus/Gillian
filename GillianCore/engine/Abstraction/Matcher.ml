@@ -902,6 +902,7 @@ module Make (State : SState.S) :
       ?unfold_site
       ?(track_infeasible = false)
       ?(fail_on_loss = false)
+      ?(observe_legacy_final = false)
       (astate : t)
       (subst : SVal.SESubst.t)
       (sas : Asrt.t) : (produced_branch, err_t) Res_list.t =
@@ -1011,7 +1012,8 @@ module Make (State : SState.S) :
     let admissible =
       L.verbose (fun fmt -> fmt "Produce: final check");
       try
-        State.assume_a ~time:"Produce: final check" ~matching:true state
+        let time = if observe_legacy_final then "Produce: final legacy check" else "Produce: final check" in
+        State.assume_a ~time ~matching:true state
           [ Expr.true_ ]
       with
       | err when !Config.Verification.total -> raise err
@@ -1100,6 +1102,7 @@ module Make (State : SState.S) :
       ?diagnostic_origin
       ?unfold_site
       ?(on_prune = fun _ _ -> ())
+      ?(observe_legacy_final = false)
       ?(track_infeasible = false)
       ?(prune_known_false = false)
       (astate : t)
@@ -1208,7 +1211,7 @@ module Make (State : SState.S) :
     if known_false then None
     else
       let branches = produce_asrt_list ?diagnostic_origin ?unfold_site
-          ~track_infeasible ~fail_on_loss:prune_known_false astate subst ordered_sas in
+          ~track_infeasible ~fail_on_loss:prune_known_false ~observe_legacy_final astate subst ordered_sas in
       let outcomes = List.filter_map (function
         | Ok Final_unsat -> None
         | Ok (Produced state) -> Some (Ok state)
@@ -1392,14 +1395,15 @@ module Make (State : SState.S) :
             "lineage_available", `Bool (Option.is_some source_event)])
         with _ -> Origin.unavailable "runtime-selection-snapshot"; None
       in
+      let observe_legacy_final = observe_pruning && Option.map fst lab = Some "legacy" in
       let on_prune kind print =
-        if observe_pruning && Option.map fst lab = Some "legacy" then
+        if observe_legacy_final then
           legacy_prune := Unclassified_unfold_diagnostic.format_message
               ~marker:"EXPLICIT_UNFOLD_PRUNE" ~site:(pname, ordinal, Some "legacy")
               ~assertion:(-1) ~kind print
       in
       match produce_with_diagnostic ?diagnostic_origin ?unfold_site ~on_prune ~track_infeasible
-          ~prune_known_false astate subst definition with
+          ~prune_known_false ~observe_legacy_final astate subst definition with
       | None -> []
       | Some outcomes -> guard_unclassified_loss guard_loss
           "explicit unfold predicate alternative" outcomes
