@@ -784,14 +784,11 @@ module Make (State : SState.S) :
                     Expr.PVar x)
                   pred_def.pred.pred_params
               in
+              (* The arguments belong to the caller's scope. An argument may
+                 share a name with a different formal in the predicate. *)
+              let parameters = SVal.SESubst.init (List.combine params les) in
               let facts =
-                List.fold_left2
-                  (fun facts param le ->
-                    let subst =
-                      Expr.subst_expr_for_expr ~to_subst:param ~subst_with:le
-                    in
-                    List.map subst facts)
-                  facts params les
+                List.map (SVal.SESubst.subst_in_expr parameters ~partial:true) facts
               in
               let facts = Asrt.Pure (Expr.conjunct facts) in
               produce_assertion { state; preds; wands; pred_defs } subst facts
