@@ -29,7 +29,7 @@ module Unclassified_unfold_diagnostic = struct
 
   (* At most 384 raw bytes become at most 1536 escaped ASCII bytes. The
      bounded scalar prefix keeps the entire single-line record below 2 KiB. *)
-  let message ?site ~assertion ~kind print =
+  let message ?(marker = "UNCLASSIFIED_UNFOLD_ASSERTION") ?site ~assertion ~kind print =
     try
       let predicate, definition, label =
         Option.value ~default:("-", -1, None) site
@@ -46,8 +46,8 @@ module Unclassified_unfold_diagnostic = struct
         with Full -> true
       in
       let text = Printf.sprintf
-          "UNCLASSIFIED_UNFOLD_ASSERTION predicate=%s definition=%d label=%s assertion=%d kind=%s truncated=%b text=\"%s\""
-          (safe predicate) definition (safe (Option.value ~default:"-" label))
+          "%s predicate=%s definition=%d label=%s assertion=%d kind=%s truncated=%b text=\"%s\""
+          marker (safe predicate) definition (safe (Option.value ~default:"-" label))
           assertion (safe kind) truncated (String.escaped (Buffer.contents buffer)) in
       if String.length text <= 2048 then Some text else None
     with _ -> None
@@ -1096,6 +1096,7 @@ module Make (State : SState.S) :
   let produce_with_diagnostic
       ?diagnostic_origin
       ?unfold_site
+      ?(on_prune = fun _ _ -> ())
       ?(track_infeasible = false)
       ?(prune_known_false = false)
       (astate : t)
@@ -1131,7 +1132,11 @@ module Make (State : SState.S) :
                 Type_env.get (State.get_typ_env astate.state) name
             | _ -> None in
           match known with
-          | Some known -> not (Type.equal known required)
+          | Some known ->
+              let conflict = not (Type.equal known required) in
+              if conflict then on_prune "type" (fun fmt ->
+                  Fmt.pf fmt "%a is %a, required %a" Expr.pp expression Type.pp known Type.pp required);
+              conflict
           | None -> false) bindings
       | _ -> false) a in
     let sas = MP.simplify_asrts a in
@@ -1183,12 +1188,18 @@ module Make (State : SState.S) :
     let known_false = known_type_conflict || (prune_known_false && List.exists (function
       | Asrt.Pure formula as atom when Option.is_none (Asrt.as_definedness atom) ->
           (match subst_in_expr_opt astate subst formula with
-           | Some reduced -> Expr.equal reduced Expr.false_
-               || PFS.mem (State.get_pfs astate.state) (Expr.negate reduced)
+           | Some reduced ->
+               let reject stage rejected =
+                 if rejected then on_prune stage (fun fmt ->
+                     Fmt.pf fmt "%a => %a" Expr.pp formula Expr.pp reduced);
+                 rejected
+               in
+               reject "literal-false" (Expr.equal reduced Expr.false_)
+               || reject "held-negation" (PFS.mem (State.get_pfs astate.state) (Expr.negate reduced))
                (* Sufficient entailment over the incoming frame only. A false
                   answer keeps production; required errors/UNKNOWN escape. No
                   arm facts, types or heap enter this disposable proof state. *)
-               || State.assert_a (State.copy astate.state) [Expr.negate reduced]
+               || reject "proved-negation" (State.assert_a (State.copy astate.state) [Expr.negate reduced])
            | None -> false)
       | _ -> false) ordered_sas) in
     if known_false then None
@@ -1204,7 +1215,11 @@ module Make (State : SState.S) :
          reaches the existing alternative guard; global all-empty also rejects. *)
       if prune_known_false && branches <> [] && List.for_all (function
         | Ok Final_unsat -> true | _ -> false) branches
-      then None else Some outcomes
+      then (
+        on_prune "final-admissibility" (fun fmt ->
+            Fmt.pf fmt "%d branch(es) rejected by the final satisfiability check" (List.length branches));
+        None)
+      else Some outcomes
 
   let produce ?track_infeasible astate subst a =
     Option.get (produce_with_diagnostic ?track_infeasible astate subst a)
@@ -1331,6 +1346,10 @@ module Make (State : SState.S) :
       List.to_seq additional_bindings |> Seq.map fst |> SS.of_seq
     in
     let () = extend_subst_with_bindings state subst_i additional_bindings in
+    let observe_pruning =
+      prune_known_false && Sys.getenv_opt "GILLIAN_EXPLICIT_UNFOLD_DIAGNOSTIC" = Some pname
+    in
+    let legacy_prune = ref None in
     let produce_definition ordinal (lab, definition) astate subst =
       let unfold_site =
         if Unclassified_unfold_diagnostic.enabled then
@@ -1370,7 +1389,13 @@ module Make (State : SState.S) :
             "lineage_available", `Bool (Option.is_some source_event)])
         with _ -> Origin.unavailable "runtime-selection-snapshot"; None
       in
-      match produce_with_diagnostic ?diagnostic_origin ?unfold_site ~track_infeasible
+      let on_prune kind print =
+        if observe_pruning && Option.map fst lab = Some "legacy" then
+          legacy_prune := Unclassified_unfold_diagnostic.message
+              ~marker:"EXPLICIT_UNFOLD_PRUNE" ~site:(pname, ordinal, Some "legacy")
+              ~assertion:(-1) ~kind print
+      in
+      match produce_with_diagnostic ?diagnostic_origin ?unfold_site ~on_prune ~track_infeasible
           ~prune_known_false astate subst definition with
       | None -> []
       | Some outcomes -> guard_unclassified_loss guard_loss
@@ -1398,7 +1423,7 @@ module Make (State : SState.S) :
           let state' = State.add_spec_vars state new_spec_vars in
           let astate = { state = state'; preds; wands; pred_defs } in
           let diagnostic_ordinal =
-            if Origin.enabled || Unclassified_unfold_diagnostic.enabled then
+            if Origin.enabled || Unclassified_unfold_diagnostic.enabled || observe_pruning then
               Some (ref 1)
             else None
           in
@@ -1429,6 +1454,9 @@ module Make (State : SState.S) :
               let+ state = states in
               Ok (subst, state))
     in
+    if observe_pruning && rets = [] then
+      L.normal (fun m -> m "%s" (Option.value !legacy_prune
+          ~default:"EXPLICIT_UNFOLD_PRUNE legacy-alternative-unavailable"));
     let rets = guard_unclassified_loss prune_known_false
       "explicit unfold with no live alternatives" rets in
 
