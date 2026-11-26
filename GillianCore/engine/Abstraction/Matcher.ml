@@ -29,7 +29,7 @@ module Unclassified_unfold_diagnostic = struct
 
   (* At most 384 raw bytes become at most 1536 escaped ASCII bytes. The
      bounded scalar prefix keeps the entire single-line record below 2 KiB. *)
-  let message ?(marker = "UNCLASSIFIED_UNFOLD_ASSERTION") ?site ~assertion ~kind print =
+  let format_message ~marker ?site ~assertion ~kind print =
     try
       let predicate, definition, label =
         Option.value ~default:("-", -1, None) site
@@ -51,6 +51,9 @@ module Unclassified_unfold_diagnostic = struct
           assertion (safe kind) truncated (String.escaped (Buffer.contents buffer)) in
       if String.length text <= 2048 then Some text else None
     with _ -> None
+
+  let message ?site ~assertion ~kind print =
+    format_message ~marker:"UNCLASSIFIED_UNFOLD_ASSERTION" ?site ~assertion ~kind print
 
   let emit ?site ~assertion atom =
     if enabled && not !attempted then (
@@ -1391,7 +1394,7 @@ module Make (State : SState.S) :
       in
       let on_prune kind print =
         if observe_pruning && Option.map fst lab = Some "legacy" then
-          legacy_prune := Unclassified_unfold_diagnostic.message
+          legacy_prune := Unclassified_unfold_diagnostic.format_message
               ~marker:"EXPLICIT_UNFOLD_PRUNE" ~site:(pname, ordinal, Some "legacy")
               ~assertion:(-1) ~kind print
       in
