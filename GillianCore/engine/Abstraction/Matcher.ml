@@ -12,6 +12,36 @@ type recovery_tactic =
   | Try_unfold of string * Expr.t list
 [@@deriving yojson]
 
+module Postcondition_diagnostic = struct
+  let reports = ref 0
+
+  let emit name atoms =
+    if !reports < 3 && atoms <> [] then (
+      incr reports;
+      try
+        let buffer = Buffer.create 128 in
+        let remaining = ref 1024 in
+        let exception Full in
+        let write text offset length =
+          let amount = min length !remaining in
+          Buffer.add_substring buffer text offset amount;
+          remaining := !remaining - amount;
+          if amount < length then raise Full
+        in
+        let formatter = Format.make_formatter write (fun () -> ()) in
+        let truncated =
+          try
+            Fmt.(list ~sep:(any "; ") Asrt.pp_atom) formatter atoms;
+            Format.pp_print_flush formatter ();
+            false
+          with Full -> true
+        in
+        Logging.normal (fun m ->
+          m "POSTCONDITION_FAILED_ASSERTIONS target=%s truncated=%b: %S"
+            name truncated (Buffer.contents buffer))
+      with _ -> ())
+end
+
 module Unclassified_unfold_diagnostic = struct
   type site = string * int * string option
 
@@ -2126,7 +2156,7 @@ module Make (State : SState.S) :
         in
         (res_list, None)
 
-  and match_mp' (s_states : search_state') : internal_mp_u_res =
+  and match_mp' on_failure (s_states : search_state') : internal_mp_u_res =
     let s_states, errs_so_far = s_states in
     L.verbose (fun m ->
         m "Match MP: There are %d states left to consider."
@@ -2148,7 +2178,7 @@ module Make (State : SState.S) :
                   (snd label));
             complete_subst subst label;
             let current_state = ((astate, subst, rest_mp), prev_id) in
-            match_mp' (current_state :: rest_search_states, errs_so_far)
+            match_mp' on_failure (current_state :: rest_search_states, errs_so_far)
         | Choice (left_mp, right_mp) ->
             L.verbose (fun m ->
                 m "Reached a choice with 2 MPs: about to branch");
@@ -2156,7 +2186,7 @@ module Make (State : SState.S) :
             let subst_copy = SVal.SESubst.copy subst in
             let left_state = ((astate, subst, left_mp), prev_id) in
             let right_state = ((astate_copy, subst_copy, right_mp), prev_id) in
-            match_mp'
+            match_mp' on_failure
               (left_state :: right_state :: rest_search_states, errs_so_far)
         | Finished posts ->
             (* We're done with matching of this case.
@@ -2181,7 +2211,7 @@ module Make (State : SState.S) :
             in
             if ux then
               let other_paths =
-                match match_mp' (rest_search_states, errs_so_far) with
+                match match_mp' on_failure (rest_search_states, errs_so_far) with
                 | Error _ -> failwith "match_mp' failed in UX!"
                 | Ok other_paths -> other_paths
               in
@@ -2196,9 +2226,10 @@ module Make (State : SState.S) :
             (* We start by handling the crash cases that should never happen *)
             | true, [], _ ->
                 (* Vanished in UX *)
-                match_mp' (rest_search_states, errs_so_far)
+                match_mp' on_failure (rest_search_states, errs_so_far)
             | false, _, _ :: _ ->
                 (* Matching failed in OX. We try the next case *)
+                on_failure (fst step);
                 let report =
                   MatchResultReport.Failure
                     {
@@ -2209,15 +2240,15 @@ module Make (State : SState.S) :
                     }
                 in
                 let _ = MatchResultReport.log report in
-                match_mp' (rest_search_states, errors @ errs_so_far)
+                match_mp' on_failure (rest_search_states, errors @ errs_so_far)
             | _, [ state ], [] ->
-                match_mp'
+                match_mp' on_failure
                   ( ((state, subst, rest_mp), assertion_id) :: rest_search_states,
                     errs_so_far )
             | false, [], [] ->
                 L.verbose (fun m ->
                     m "Consumer yielded 0 branches in OX mode!!!");
-                match_mp' (rest_search_states, errs_so_far)
+                match_mp' on_failure (rest_search_states, errs_so_far)
             | false, states, [] -> (
                 L.verbose (fun m ->
                     m "Consumer yielded >1 branches in OX mode: %d branches!!!"
@@ -2230,7 +2261,7 @@ module Make (State : SState.S) :
                       let state = copy_astate state in
                       let subst = SVal.SESubst.copy subst in
                       Res_list.of_list_res
-                      @@ match_mp'
+                      @@ match_mp' on_failure
                            ( [ ((state, subst, rest_mp), assertion_id) ],
                              errs_so_far ))
                     states
@@ -2239,7 +2270,7 @@ module Make (State : SState.S) :
                 match all_next with
                 | Ok res -> Ok res
                 | Error errs ->
-                    match_mp' (rest_search_states, errs @ errs_so_far))
+                    match_mp' on_failure (rest_search_states, errs @ errs_so_far))
             | true, first :: rem, _ ->
                 let rem =
                   List.map
@@ -2247,17 +2278,17 @@ module Make (State : SState.S) :
                       ((state, SVal.SESubst.copy subst, rest_mp), assertion_id))
                     rem
                 in
-                match_mp'
+                match_mp' on_failure
                   (((first, subst, rest_mp), assertion_id) :: rem, errs_so_far))
         )
 
-  and match_mp ?prev_id (s_states : search_state) : internal_mp_u_res =
+  and match_mp ?prev_id on_failure (s_states : search_state) : internal_mp_u_res =
     let s_states =
       let states, errs = s_states in
       let states = states |> List.map (fun state -> (state, prev_id)) in
       (states, errs)
     in
-    match_mp' s_states
+    match_mp' on_failure s_states
 
   and match_
       ?(in_matching = false)
@@ -2269,6 +2300,21 @@ module Make (State : SState.S) :
     Owned_prefix_lifecycle.scope "match" ~state:astate (fun () ->
       `Assoc ["kind",match_kind_to_yojson match_kind;
         "substitution",SVal.SESubst.to_yojson subst]) @@ fun () ->
+    (* Collect only syntax from the selected postcondition's own matching
+       plan. Do not retain states, environments or recovered branches. *)
+    let diagnostic =
+      match match_kind with
+      | Postcondition name
+        when Sys.getenv_opt "GILLIAN_POSTCONDITION_DIAGNOSTIC" = Some name
+             && !(Postcondition_diagnostic.reports) < 3 -> Some (name, ref [])
+      | _ -> None
+    in
+    let on_failure atom =
+      match diagnostic with
+      | Some (_, atoms) when List.length !atoms < 6 && not (List.mem atom !atoms) ->
+          atoms := atom :: !atoms
+      | _ -> ()
+    in
     let astate_i = copy_astate astate in
     let subst_i = SVal.SESubst.copy subst in
     let can_fix recovery_state errs =
@@ -2340,7 +2386,7 @@ module Make (State : SState.S) :
                   let subst'' = SVal.SESubst.copy subst_i in
                   let prev_id = recovery_report_id () in
                   let new_ret =
-                    match_mp ?prev_id ([ (astate, subst'', mp) ], [])
+                    match_mp ?prev_id on_failure ([ (astate, subst'', mp) ], [])
                   in
                   handle_ret ?prev_id ~fuel:(fuel - 1) ~recovery_state new_ret))
       | Error errors ->
@@ -2350,8 +2396,13 @@ module Make (State : SState.S) :
     MatchReport.as_parent
       { astate = AstateRec.from astate; subst; mp; match_kind }
       (fun _ ->
-        let ret = match_mp ([ (astate, subst, mp) ], []) in
-        handle_ret ~fuel:10 ~recovery_state:astate_i ret)
+        let ret = match_mp on_failure ([ (astate, subst, mp) ], []) in
+        let results = handle_ret ~fuel:10 ~recovery_state:astate_i ret in
+        (match diagnostic with
+        | Some (name, atoms) when List.exists Result.is_error results ->
+            Postcondition_diagnostic.emit name (List.rev !atoms)
+        | _ -> ());
+        results)
 
   and fold
       ?(in_matching = false)
