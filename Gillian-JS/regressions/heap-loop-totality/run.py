@@ -71,6 +71,8 @@ CASES = [
     ("phi-prefix-action.gil", ["--total"], (124, "entry bypassing its ranked header")),
     ("phi-sequential.gil", ["--total"], TOTAL),
     ("shadow-input.gil", ["--total"], (124, "logical invariant binders shadow protected")),
+    ("proof-local-values.gil", ["--total", "--proc=check"], TOTAL),
+    ("proof-local-executable.gil", ["--total"], (124, "uses a proof witness in executable code")),
     ("list.gil", ["--total"], TOTAL),
     ("list-no-progress.gil", ["--total"], DESCENT),
     ("accumulator.gil", ["--total"], TOTAL),

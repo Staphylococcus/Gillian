@@ -1,0 +1,29 @@
+nounfold pred ValueCell(obj:Obj;value):
+  <Cell>(obj,u16"value";value);
+
+proc preserve(obj) {
+  sep_assert (<Cell>(obj,u16"value";observed)) [bind:observed];
+  fold ValueCell(obj,observed);
+  first := 0i;
+  head: PHI(index: first, next);
+  invariant (ValueCell(obj;observed) * types(index:Int) *
+    (0i i<= index) * (index i<= 1i)) [bind:index] variant(1i i- index);
+  goto [index i< 1i] step done;
+  step: next := index i+ 1i;
+  goto head;
+  done: unfold ValueCell(obj,observed);
+  ret := undefined;
+  return
+};
+
+spec check(a,b)
+  [[ types(a:Obj,b:Obj) * (!(a == b)) *
+     <Cell>(a,u16"value";undefined) * <Cell>(b,u16"value";u16"replacement") ]]
+  [[ (ret == undefined) *
+     <Cell>(a,u16"value";undefined) * <Cell>(b,u16"value";u16"replacement") ]]
+  variant(0i) normal
+proc check(a,b) {
+  first := "preserve"(a);
+  ret := "preserve"(b);
+  return
+};

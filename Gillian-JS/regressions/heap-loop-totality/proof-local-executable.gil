@@ -1,0 +1,9 @@
+spec check(obj)
+  [[ types(obj:Obj) * <Cell>(obj,u16"value";undefined) ]]
+  [[ (ret == undefined) * <Cell>(obj,u16"value";undefined) ]]
+  variant(0i) normal
+proc check(obj) {
+  sep_assert (<Cell>(obj,u16"value";observed)) [bind:observed];
+  ret := observed;
+  return
+};

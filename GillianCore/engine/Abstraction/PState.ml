@@ -1198,7 +1198,12 @@ module Make (State : SState.S) :
           let _, astates = simplify ~kill_new_lvars:true astate in
           Res_list.just_oks astates
       | SepAssert (a, binders) -> (
-          if not (List.for_all Names.is_lvar_name binders) then
+          let logical_binders, outputs =
+            List.partition Names.is_lvar_name binders
+          in
+          if outputs <> []
+             && (Option.is_none prog.totality || not (List.for_all Names.is_pvar_name outputs))
+          then
             failwith "Binding of pure variables in *-assert.";
           (* Total assertions are observations with fresh witnesses. Rebinding
              an existing logical name would also have to rename suspended
@@ -1221,6 +1226,23 @@ module Make (State : SState.S) :
                   | _ -> false)
                 a
             then Totality.unsupported "separation assertions with magic wands.");
+          (* Totality checks that these slots occur only in proof commands in
+             the current procedure. Match into fresh witnesses before
+             restoring the assertion and saving the observed values. *)
+          let output_bindings =
+            List.map (fun name -> (name, LVar.alloc ())) outputs
+          in
+          let a =
+            if output_bindings = [] then a
+            else
+              let subst =
+                output_bindings
+                |> List.map (fun (slot, witness) -> (Expr.PVar slot, Expr.LVar witness))
+                |> SVal.SESubst.init
+              in
+              SVal.SESubst.substitute_asrt subst ~partial:true a
+          in
+          let binders = logical_binders @ List.map snd output_bindings in
           let store = State.get_store astate.state in
           let pvars_store = SStore.domain store in
           let pvars_a = Asrt.pvars a in
@@ -1341,7 +1363,18 @@ module Make (State : SState.S) :
                   SMatcher.produce new_state full_subst a_produce
                 in
                 let new_state' =
-                  State.add_spec_vars new_astate.state (SS.of_list binders)
+                  State.add_spec_vars new_astate.state (SS.of_list logical_binders)
+                in
+                let new_state' =
+                  if output_bindings = [] then new_state'
+                  else
+                    let store = SStore.copy (State.get_store new_state') in
+                    List.iter
+                      (fun (slot, witness) ->
+                        let value = Option.get (SVal.SESubst.get subst' (Expr.LVar witness)) in
+                        SStore.put store slot value)
+                      output_bindings;
+                    State.set_store new_state' store
                 in
                 let subst, new_states =
                   State.simplify ~kill_new_lvars:true new_state'

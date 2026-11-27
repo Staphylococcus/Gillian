@@ -573,6 +573,19 @@ let prepare_loops
   let expressions es =
     List.fold_left (fun acc e -> SS.union acc (Expr.pvars e)) SS.empty es
   in
+  let rec logic_outputs seen = function
+    | LCmd.SL (SepAssert (_, binders)) ->
+        List.filter Names.is_pvar_name binders |> SS.of_list
+    | LCmd.If (_, yes, no) -> outputs seen (yes @ no)
+    | LCmd.Macro (name, _) when not (SS.mem name seen) ->
+        Option.fold ~none:SS.empty
+          ~some:(fun macro -> outputs (SS.add name seen) macro.Macro.macro_definition)
+          (Macro.get macros name)
+    | _ -> SS.empty
+  and outputs seen commands =
+    List.fold_left (fun acc cmd -> SS.union acc (logic_outputs seen cmd))
+      SS.empty commands
+  in
   let accesses (_, _, cmd) =
     match cmd with
     | Cmd.Assignment (x, e) -> (SS.singleton x, Expr.pvars e)
@@ -585,10 +598,40 @@ let prepare_loops
           Option.fold ~none:[] ~some:(fun (_, bs) -> List.map snd bs) bindings
         in
         (SS.singleton var_name, expressions ((fun_name :: args) @ binding_exprs))
-    | Logic cmd -> (SS.empty, logic_reads SS.empty cmd)
+    | Logic cmd ->
+        let writes = logic_outputs SS.empty cmd in
+        (* A conditional proof command may leave the old value in place. *)
+        (writes, SS.union writes (logic_reads SS.empty cmd))
     | _ -> (SS.empty, Cmd.pvars cmd)
   in
   let accesses = Array.map accesses body in
+  let proof_outputs =
+    let outputs = ref SS.empty in
+    Array.iteri
+      (fun i (_, _, cmd) ->
+        match cmd with
+        | Cmd.Logic _ -> outputs := SS.union !outputs (fst accesses.(i))
+        | _ -> ())
+      body;
+    !outputs
+  in
+  if not (SS.is_empty proof_outputs) then (
+    let check vars =
+      if not (SS.is_empty (SS.inter proof_outputs vars)) then
+        unsupported
+          (proc.proc_name ^ " uses a proof witness in executable code or its argument interface.")
+    in
+    let formals = SS.of_list proc.proc_params in
+    check (SS.add Names.return_variable formals);
+    Option.iter (fun spec -> check (SS.of_list (Spec.input_params spec))) proc.proc_spec;
+    Array.iteri
+      (fun i (_, _, cmd) ->
+        match cmd with
+        | Cmd.Logic _ -> ()
+        | Cmd.PhiAssignment _ ->
+            check (SS.union (fst accesses.(i)) (Cmd.pvars cmd))
+        | _ -> let writes, reads = accesses.(i) in check (SS.union writes reads))
+      body);
   (* PHI operands are selected by the actual incoming edge. Reading every
      alternative would invent live, uninitialised locals on other branches. *)
   let phi_reads previous index =
