@@ -530,14 +530,14 @@ binders_target:
   | LBRACKET; BIND; COLON; xs = separated_list(COMMA, LVAR); RBRACKET
     { xs }
 
-/* Loop invariants may abstract changing program locals. Other proof-command
-   binders remain logical-only; the engine already distinguishes these names. */
-invariant_binder_target:
+/* Invariants can abstract program locals and separation assertions can
+   observe proof-only locals. The verifier checks the permitted uses. */
+proof_binder_target:
   | x = LVAR { x }
   | x = VAR { x }
 
-invariant_binders_target:
-  | LBRACKET; BIND; COLON; xs = separated_list(COMMA, invariant_binder_target); RBRACKET
+proof_binders_target:
+  | LBRACKET; BIND; COLON; xs = separated_list(COMMA, proof_binder_target); RBRACKET
     { xs }
 
 macro_head_target:
@@ -576,12 +576,12 @@ logic_cmd_target:
     { LCmd.SL (Unfold (name, les, unfold_info, true)) }
   | UNFOLDALL; name = VAR
     { LCmd.SL (GUnfold name) }
-  | INVARIANT; LBRACE; a = assertion_target; RBRACE; binders = option(invariant_binders_target); rank = option(jsil_lemma_variant_target)
+  | INVARIANT; LBRACE; a = assertion_target; RBRACE; binders = option(proof_binders_target); rank = option(jsil_lemma_variant_target)
     { LCmd.SL (Invariant (a, Option.value ~default:[ ] binders, rank)) }
-  | INVARIANT; LBRACE; a = assertion_target; RBRACE; binders = option(invariant_binders_target);
+  | INVARIANT; LBRACE; a = assertion_target; RBRACE; binders = option(proof_binders_target);
     VARIANT; LBRACE; LSTLENINT; param = VAR; RBRACE
     { LCmd.SL (InvariantListLength (a, Option.value ~default:[ ] binders, param)) }
-  | SEPASSERT; LBRACE; a = assertion_target; RBRACE; binders = option(binders_target)
+  | SEPASSERT; LBRACE; a = assertion_target; RBRACE; binders = option(proof_binders_target)
     { LCmd.SL (SepAssert (a, Option.value ~default:[ ] binders)) }
   | APPLY; lemma_name = VAR; LBRACE; params = separated_list(COMMA, expr_target); RBRACE; binders = option(binders_target)
     { let binders = Option.value ~default:[] binders in
@@ -1278,7 +1278,7 @@ js_logic_cmd_target:
     { JSLCmd.Assume a }
 
 (* invariant a *)
-  | INVARIANT; a = js_assertion_target; binders = option(invariant_binders_target); rank = option(jsil_lemma_variant_target)
+  | INVARIANT; a = js_assertion_target; binders = option(proof_binders_target); rank = option(jsil_lemma_variant_target)
     { JSLCmd.Invariant (a, Option.value ~default:[ ] binders, rank) }
 
 (* apply lemma_name(args) *)
