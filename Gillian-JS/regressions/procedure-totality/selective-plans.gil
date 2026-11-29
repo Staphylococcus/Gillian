@@ -1,0 +1,29 @@
+spec unreachable()
+[[ types(#key:List) * <Metadata>(l-nth(#key,0i);#md) ]]
+[[ (ret == undefined) ]] normal
+proc unreachable() {
+  ret := undefined;
+  return
+};
+
+spec check()
+[[ emp ]] [[ (ret == 42i) ]] normal
+proc check() {
+  ret := 42i;
+  return
+};
+
+spec direct()
+[[ emp ]] [[ (ret == undefined) ]] normal
+proc direct() {
+  ret := "unreachable"();
+  return
+};
+
+spec dynamic()
+[[ emp ]] [[ (ret == undefined) ]] normal
+proc dynamic() {
+  target := "unreachable";
+  ret := target();
+  return
+};

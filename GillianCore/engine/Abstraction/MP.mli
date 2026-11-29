@@ -81,7 +81,10 @@ val init :
   (t, Asrt.t list) result
 
 val init_prog :
-  ?preds_tbl:(string, pred) Hashtbl.t -> ('a, int) Prog.t -> 'a prog
+  ?preds_tbl:(string, pred) Hashtbl.t ->
+  ?selected_total_procs:SS.t ->
+  ('a, int) Prog.t ->
+  'a prog
 
 val init_preds :
   (string, Pred.t) Hashtbl.t -> ((string, pred) Hashtbl.t, err) result

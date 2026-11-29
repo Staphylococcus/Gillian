@@ -16,6 +16,12 @@ DESCENT = (1, "variant is not a strictly smaller natural integer")
 ENTRY = (1, "entry variant is not a natural integer")
 POST = (1, "Couldn't satisfy postcondition")
 CASES = [
+    ("selective-plans.gil", ["--total", "--proc=check"], TOTAL),
+    ("selective-plans.gil", ["--total", "--proc=direct"],
+     (124, "unreachable must be selected and proved total along with its caller.")),
+    ("selective-plans.gil", ["--total", "--proc=dynamic"],
+     (124, "unreachable has not passed every totality proof case in this run.")),
+    ("selective-plans.gil", ["--proc=check"], (1, "Creation of matching plans failed:")),
     ("proof-order.gil", ["--total", "--proof-dependency=callTwice:validate10"], TOTAL),
     ("proof-order-failed.gil", ["--total", "--proof-dependency=callTwice:validate10"], (124, "has not passed every totality proof case")),
     ("proof-order-pre.gil", ["--total", "--proof-dependency=callTwice:validate10"], (1, "Assertion failed: (2i v==")),

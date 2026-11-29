@@ -1003,11 +1003,26 @@ let init_preds (preds : (string, Pred.t) Hashtbl.t) :
     Ok u_preds
   with MPError e -> Error e
 
-let init_prog ?preds_tbl (prog : ('a, int) Prog.t) : 'a prog =
+let init_prog ?preds_tbl ?selected_total_procs (prog : ('a, int) Prog.t) : 'a prog =
   let res =
     let open Syntaxes.Result in
     let all_specs : Spec.t list =
       Prog.get_specs ~prefer_procedure_specs:!Config.Verification.total prog in
+    let planned_specs =
+      match selected_total_procs with
+      | None -> all_specs
+      | Some selected ->
+          (* An unselected checked body cannot supply a total summary. Keep
+             its attached spec in the program for the unchecked-call guards,
+             but do not require a matching plan for its raw assertions. *)
+          List.filter
+            (fun (spec : Spec.t) ->
+              match Prog.get_proc prog spec.spec_name with
+              | Some { proc_spec = Some attached; _ } when attached.spec_to_verify ->
+                  SS.mem spec.spec_name selected
+              | _ -> true)
+            all_specs
+    in
     let lemmas : Lemma.t list = Prog.get_lemmas prog in
     let* preds =
       match preds_tbl with
@@ -1026,7 +1041,7 @@ let init_prog ?preds_tbl (prog : ('a, int) Prog.t) : 'a prog =
       L.verbose (fun fmt -> fmt "Calculating MPs for lemmas");
       init_lemmas pred_ins lemmas
     in
-    let+ specs = init_specs pred_ins all_specs in
+    let+ specs = init_specs pred_ins planned_specs in
     let coverage : (string * int, int) Hashtbl.t =
       Hashtbl.create Config.big_tbl_size
     in

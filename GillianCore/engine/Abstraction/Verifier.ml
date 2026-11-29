@@ -1204,7 +1204,12 @@ struct
 
         (* STEP 4: Create matching plans for specs and predicates *)
         (* Printf.printf "Creating matching plans: %f\n" (cur_time -. start_time); *)
-        let prog' = MP.init_prog ~preds_tbl:preds prog in
+        let selected_total_procs =
+          if !Config.Verification.total && not !Config.Verification.closed_entry
+          then Some pnames_to_verify
+          else None
+        in
+        let prog' = MP.init_prog ~preds_tbl:preds ?selected_total_procs prog in
         (* STEP 5: Determine static dependencies and add to call graph *)
         List.iter (fun test -> record_proc_dependencies test.name prog') tests;
         List.iter (fun test -> record_lemma_dependencies test.name prog') tests';
