@@ -1051,11 +1051,14 @@ struct
                         "Procedure %s variant is not a strictly smaller \
                          natural integer: %a < %a"
                         pid Expr.pp rank Expr.pp entry))
-          | Some _ ->
+          | Some ctx ->
               if !Config.Verification.closed_entry || not (SS.mem pid prog.proved_total_procs) then (
                 let helper =
                   match Prog.get_proc prog.prog pid with
-                  | Some p when !Config.Verification.closed_entry || Totality.inline_body p -> p
+                  | Some p
+                    when !Config.Verification.closed_entry || Totality.inline_body p
+                         || List.mem (ctx.name, pid) !Config.Verification.proof_inline_before ->
+                      p
                   | _ ->
                       Totality.unsupported
                         (pid

@@ -1,0 +1,35 @@
+spec identity(n)
+[[ (n == 1i) ]] [[ (ret == 1i) ]] normal
+proc identity(n) { ret := n; return };
+
+spec early()
+[[ emp ]] [[ (ret == 2i) ]] normal
+proc early() {
+ target := "identity";
+ ret := target(2i);
+ return
+};
+
+spec earlyWrong()
+[[ emp ]] [[ (ret == 1i) ]] normal
+proc earlyWrong() {
+ target := "identity";
+ ret := target(2i);
+ return
+};
+
+spec late()
+[[ emp ]] [[ (ret == 1i) ]] normal
+proc late() {
+ target := "identity";
+ ret := target(1i);
+ return
+};
+
+spec lateOutOfDomain()
+[[ emp ]] [[ (ret == 2i) ]] normal
+proc lateOutOfDomain() {
+ target := "identity";
+ ret := target(2i);
+ return
+};

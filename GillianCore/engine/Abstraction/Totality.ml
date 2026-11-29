@@ -940,15 +940,24 @@ let order_procs
     selected;
   (* Explicit edges only schedule selected proofs. The interpreter still resolves
      each actual target and checks its proved status, arity and precondition. *)
+  let order_after ~selection_error ~self_error caller callee =
+    if not (SS.mem caller selected && SS.mem callee selected) then
+      unsupported selection_error;
+    if caller = callee then unsupported self_error;
+    Hashtbl.replace calls caller (callee :: Hashtbl.find calls caller)
+  in
   List.iter
     (fun (caller, callee) ->
-      if not (SS.mem caller selected && SS.mem callee selected) then
-        unsupported
-          "proof dependencies require both caller and callee to be selected.";
-      if caller = callee then
-        unsupported "proof dependencies cannot order a procedure before itself.";
-      Hashtbl.replace calls caller (callee :: Hashtbl.find calls caller))
+      order_after caller callee
+        ~selection_error:"proof dependencies require both caller and callee to be selected."
+        ~self_error:"proof dependencies cannot order a procedure before itself.")
     !Config.Verification.proof_dependencies;
+  List.iter
+    (fun (caller, callee) ->
+      order_after callee caller
+        ~selection_error:"early inlining requires both caller and callee to be selected."
+        ~self_error:"early inlining cannot order a procedure before itself.")
+    !Config.Verification.proof_inline_before;
   let components =
     Tarjan.tarjan (fun visit -> SS.iter visit selected) (Hashtbl.find calls)
   in

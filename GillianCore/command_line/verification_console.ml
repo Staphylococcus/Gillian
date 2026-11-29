@@ -64,6 +64,17 @@ module Make
       & opt_all (pair ~sep:':' string string) []
       & info [ "proof-dependency" ] ~doc ~docv:"CALLER:CALLEE")
 
+  let proof_inline_before =
+    let doc =
+      "Order CALLER before CALLEE in fresh total procedure verification. \
+       When CALLER's proof reaches CALLEE, check its actual body. Both \
+       procedures must be selected and proved in this run."
+    in
+    Arg.(
+      value
+      & opt_all (pair ~sep:':' string string) []
+      & info [ "proof-inline-before" ] ~doc ~docv:"CALLER:CALLEE")
+
   let lemma_arg =
     let doc =
       "Specifies a procedure or list of lemmas that should be verified. By \
@@ -154,6 +165,16 @@ module Make
       else Ok ()
     in
     let* () =
+      if
+        !Config.Verification.proof_inline_before <> []
+        && ((not !Config.Verification.total)
+           || !Config.Verification.closed_entry || incremental)
+      then
+        Gillian_result.operation_error
+          "Early inlining requires fresh total procedure verification."
+      else Ok ()
+    in
+    let* () =
       if not (Containers.SS.is_empty !Config.Verification.closed_initializers)
          && ((not !Config.Verification.total) || !Config.Verification.closed_entry)
       then Gillian_result.operation_error
@@ -217,6 +238,7 @@ module Make
       closed_entry
       closed_initializers
       proof_dependencies
+      proof_inline_pairs
       proof_final_locals
       () =
     (* Attention: if you plan to add UX verification, you must be careful about predicates.
@@ -226,6 +248,7 @@ module Make
     let () = Config.Verification.closed_entry := closed_entry in
     let () = Config.Verification.closed_initializers := Containers.SS.of_list closed_initializers in
     let () = Config.Verification.proof_dependencies := proof_dependencies in
+    let () = Config.Verification.proof_inline_before := proof_inline_pairs in
     let () = Config.Verification.proof_final_locals := proof_final_locals in
     let () = Config.stats := stats in
     let () = Config.lemma_proof := not no_lemma_proof in
@@ -251,7 +274,7 @@ module Make
       const verify_once $ files $ already_compiled $ output_gil $ no_unfold
       $ stats $ no_lemma_proof $ manual $ incremental $ proc_arg $ lemma_arg
       $ procs_only $ total $ closed_entry $ closed_initializer $ proof_dependency
-      $ proof_final_local)
+      $ proof_inline_before $ proof_final_local)
 
   let verify_info =
     let doc = "Verifies a file of the target language" in

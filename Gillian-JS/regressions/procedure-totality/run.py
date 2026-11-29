@@ -99,6 +99,19 @@ CASES = [
     ("empty-pre.gil", ["--total", "--no-unfold"], (124, "precondition")),
     ("false-post.gil", [], POST),
     ("return.gil", ["--total", "--incremental"], (124, "incremental verification cannot reuse")),
+    ("early-inline.gil", ["--total", "--proc=early", "--proc=identity", "--proc=late",
+                          "--proof-inline-before=early:identity", "--proof-dependency=late:identity"], TOTAL),
+    ("early-inline.gil", ["--total", "--proc=early", "--proc=identity", "--proof-dependency=identity:early"],
+     (124, "identity has not passed every totality proof case")),
+    ("early-inline.gil", ["--total", "--proc=earlyWrong", "--proc=identity",
+                          "--proof-inline-before=earlyWrong:identity"], POST),
+    ("early-inline.gil", ["--total", "--proc=early", "--proc=identity", "--proc=lateOutOfDomain",
+                          "--proof-inline-before=early:identity", "--proof-dependency=lateOutOfDomain:identity"],
+     (1, "Assertion failed: (2i v==")),
+    ("early-inline.gil", ["--total", "--proc=early", "--proof-inline-before=early:identity"],
+     (124, "early inlining requires both caller and callee to be selected")),
+    ("early-inline.gil", ["--total", "--proc=early", "--proc=identity", "--proof-inline-before=early:identity",
+                          "--proof-dependency=early:identity"], (124, "mutually recursive procedures")),
 ]
 
 if __name__ == "__main__":
