@@ -24,6 +24,20 @@ module Make
     in
     Arg.(value & flag & info [ "total" ] ~doc)
 
+  let total_report =
+    let doc =
+      "Write a versioned JSON result for each original case to a new FILE. \
+       Requires --total. Only a complete report supplies evidence."
+    in
+    Arg.(value & opt (some string) None & info [ "total-report" ] ~doc ~docv:"FILE")
+
+  let total_witness =
+    let doc =
+      "Request a logical variable (for example '#n') from each failed check's \
+       saved model. Repeat for more names. Requires --total-report."
+    in
+    Arg.(value & opt_all string [] & info [ "total-witness" ] ~doc ~docv:"NAME")
+
   let procs_only =
     let doc = "Only verify procs." in
     Arg.(value & flag & info [ "procs-only" ] ~doc)
@@ -145,7 +159,7 @@ module Make
       in
       (e_prog, init_data, None)
 
-  let verify files already_compiled outfile_opt no_unfold incremental =
+  let verify ?report files already_compiled outfile_opt no_unfold incremental =
     Gillian_result.try_ @@ fun () ->
     let* () =
       if !Config.Verification.proof_final_locals <> [] &&
@@ -210,20 +224,33 @@ module Make
             (Prog.pp_indexed ?pp_annot:None)
             prog)
     in
-    let cases =
-      if !Config.Verification.total then Some (Total_cases.create prog) else None
+    let check cases =
+      let prog = LogicPreprocessing.preprocess ?cases prog (not no_unfold) in
+      let () =
+        L.verbose (fun m ->
+            m "@\nProgram after logic preprocessing:@\n%a@\n"
+              (Prog.pp_indexed ?pp_annot:None)
+              prog)
+      in
+      let () = Linked_program_capture.capture capture ~phase:"post-logic"
+        ~annot_to_json:PC.Annot.to_yojson ~annot_of_json:PC.Annot.of_yojson prog in
+      Prog_env.using_prog prog @@ fun () ->
+      Verification.verify_prog ?cases ~init_data prog incremental source_files_opt
     in
-    let prog = LogicPreprocessing.preprocess ?cases prog (not no_unfold) in
-    let () =
-      L.verbose (fun m ->
-          m "@\nProgram after logic preprocessing:@\n%a@\n"
-            (Prog.pp_indexed ?pp_annot:None)
-            prog)
-    in
-    let () = Linked_program_capture.capture capture ~phase:"post-logic"
-      ~annot_to_json:PC.Annot.to_yojson ~annot_of_json:PC.Annot.of_yojson prog in
-    Prog_env.using_prog prog @@ fun () ->
-    Verification.verify_prog ?cases ~init_data prog incremental source_files_opt
+    if not !Config.Verification.total then check None
+    else
+      let cases = Total_cases.create prog in
+      match report with
+      | None -> check (Some cases)
+      | Some (path, witnesses) ->
+          let slots = Total_cases.slots cases in
+          let expected = List.map (fun (s : Total_cases.slot) -> s.identity) slots in
+          Total_report.write ~path ~witnesses ~expected @@ fun emit ->
+          (* Excluded targets have no proof group. Their verdict is fixed from
+             the outset, even if a trusted case belongs to an active group. *)
+          List.iter (fun (s : Total_cases.slot) -> if s.skipped then emit s) slots;
+          let observe (s : Total_cases.slot) = if not s.skipped then emit s in
+          check (Some (Total_cases.observe cases observe))
 
   let verify_once
       files
@@ -243,6 +270,8 @@ module Make
       proof_dependencies
       proof_inline_pairs
       proof_final_locals
+      report_path
+      witness_names
       () =
     (* Attention: if you plan to add UX verification, you must be careful about predicates.
        In our current formalism, they must be stricly exact. *)
@@ -265,7 +294,18 @@ module Make
           Config.Verification.set_procs_to_verify procs_to_verify;
           Config.Verification.set_lemmas_to_verify lemmas_to_verify
     in
-    let r = verify files already_compiled outfile_opt no_unfold incremental in
+    let r =
+      match (report_path, witness_names) with
+      | None, [] -> verify files already_compiled outfile_opt no_unfold incremental
+      | None, _ -> Gillian_result.operation_error "--total-witness requires --total-report."
+      | Some _, _ when not total || incremental ->
+          Gillian_result.operation_error "--total-report requires fresh verification with --total."
+      | Some _, names when not (List.for_all Names.is_lvar_name names) ->
+          Gillian_result.operation_error "--total-witness requires a logical name starting with #."
+      | Some path, names ->
+          verify ~report:(path, Containers.SS.of_list names)
+            files already_compiled outfile_opt no_unfold incremental
+    in
     let () = if stats then L.Statistics.print_statistics () in
     let () = Common_args.exit_on_error r in
     exit 0
@@ -277,7 +317,7 @@ module Make
       const verify_once $ files $ already_compiled $ output_gil $ no_unfold
       $ stats $ no_lemma_proof $ manual $ incremental $ proc_arg $ lemma_arg
       $ procs_only $ total $ closed_entry $ closed_initializer $ proof_dependency
-      $ proof_inline_before $ proof_final_local)
+      $ proof_inline_before $ proof_final_local $ total_report $ total_witness)
 
   let verify_info =
     let doc = "Verifies a file of the target language" in

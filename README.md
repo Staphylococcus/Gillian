@@ -20,6 +20,86 @@ You can view the latest documentation [here](https://GillianPlatform.github.io).
 
 ## Total verification cases
 
+### JSON report for total verification
+
+Use `--total-report FILE` with `verify --total` to read case results without
+parsing logs. For example, from the repository root, run the mixed GIL
+fixture with two requested bindings.
+
+```sh
+dune build Gillian-JS/bin/gillian_js.exe
+out=$(mktemp -d)
+_build/default/Gillian-JS/bin/gillian_js.exe verify -a --total \
+  Gillian-JS/regressions/total-report/mixed.gil \
+  --total-report "$out/cases.json" \
+  --total-witness='#n' --total-witness='#missing'
+```
+
+The fixture intentionally exits with code 124. It proves independent cases,
+finds a contradictory precondition, rejects a postcondition and cannot use
+the failed helper to prove its caller. The report contains all four verdicts.
+Omit the report and witness options to use the ordinary CLI. The report
+does not change the verifier's aggregate exit status.
+
+Use a **new file for every invocation**, outside Gillian's results directory
+and separate from other outputs. Gillian creates it exclusively after linking
+and identifying the requested cases. A failed invocation can leave no file,
+an incomplete document or a partial write. Never reuse an earlier report.
+
+By default Gillian selects all non-internal procedures and lemmas.
+`--procs-only` selects procedures. To choose names, repeat `--proc NAME`
+and `--lemma NAME` in any combination. Explicit names replace the default
+selection and repeated names select the same target once. Include at least
+one procedure and the required supporting proofs. Select all original cases
+of each named target together. Total verification requires a fresh run.
+
+#### Version 1
+
+```json
+{
+  "version": 1,
+  "complete": true,
+  "results": [
+    {"kind": "procedure", "name": "answer", "index": 0, "verdict": "proved"}
+  ]
+}
+```
+
+Read the file as one UTF-8 JSON object. **Reject the entire report** on a
+parse error, an unfamiliar version, or anything other than `complete: true`.
+Gillian writes provisional results as proof groups finish. It marks the
+report complete only after verification returns and each requested case
+has exactly one result. Completion allows failures and inconclusive checks.
+Clients decide which verdicts they accept.
+
+Key results by `(kind, name, index)`. The kind is `procedure` or `lemma`.
+The index starts at zero in the original specification list, before
+preprocessing. A split case still has one result. Execution order can change.
+
+| `verdict` | Meaning and additional fields |
+| --- | --- |
+| `proved` | All feasible checks and required supporting proofs succeeded. |
+| `vacuously_proved` | The string `reason` explains why the precondition cannot hold. |
+| `unknown` | The string `reason` describes a skipped or unresolved check or missing support. |
+| `unproved` | A definitive failure takes precedence over unresolved checks. The `diagnostic` object records its `msg`, nullable `in_target` and `loc`, and boolean `is_preprocessing`. |
+
+A non-null `loc` gives `loc_source`, `loc_start` and `loc_end`. Each position
+has `pos_line` and `pos_column`. Repeat `--total-witness='#name'` to include a
+[`bindings` object](#reading-a-failed-checks-scalar-bindings) on each
+`unproved` result. Only the requested logical names appear, once each.
+Without that option Gillian omits `bindings`.
+
+The [example client](Gillian-JS/regressions/total-report/client.py) checks
+completion and exact case coverage before returning any result. Run the
+CLI and internal controls with Python 3 and the usual build dependencies.
+
+```sh
+python3 -B Gillian-JS/regressions/total-report/run.py _build/default/Gillian-JS/bin/gillian_js.exe
+dune exec GillianCore/test/run_tests.exe -- test "Total cases|Total witnesses|Total report"
+```
+
+### Original case identities
+
 With `verify --total`, Gillian rejects an unknown procedure or lemma in an
 explicit selection, even if another name matches. Partial verification keeps
 its existing selection behavior.
