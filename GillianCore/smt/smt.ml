@@ -89,6 +89,10 @@ let integer_quotient a b =
 let fp_finite a =
   bool_not (bool_or (fp_un "fp.isNaN" a) (fp_un "fp.isInfinite" a))
 
+let fp_integral a =
+  bool_and (fp_finite a)
+    (fp_bin "fp.eq" a (app_ "fp.roundToIntegral" [ atom "RTZ"; a ]))
+
 (* Truncate, then wrap modulo 2^width. Binary64 values of magnitude at least
    2^(width+52) are multiples of 2^width. Smaller magnitudes fit the native
    unsigned conversion of that width+52; sanitize its domain before applying
@@ -1353,6 +1357,101 @@ let def_utf16_trim =
         (app_ "gil_utf16_trim_right"
            [ app_ "gil_utf16_trim_left" [ atom "input" ] ]) ]
 
+let extract_bits high low bits =
+  let index i = atom (string_of_int i) in
+  app (list [ atom "_"; atom "extract"; index high; index low ]) [ bits ]
+
+(* For finite nonzero v, |v| = significand * 2^(exponent - 1075).
+   Subnormals use the smallest normal exponent without the implicit one. *)
+let binary64_parts v =
+  let bits = fp_un "fp.to_ieee_bv" v in
+  let exponent = extract_bits 62 52 bits in
+  let fraction = extract_bits 51 0 bits in
+  let tiny = eq exponent (bv_k 11 Z.zero) in
+  ( ite tiny (bv_k 11 Z.one) exponent,
+    app_ "concat" [ ite tiny (atom "#b0") (atom "#b1"); fraction ] )
+
+let unsigned_number bits =
+  app
+    (list [ atom "_"; atom "to_fp_unsigned"; atom "11"; atom "53" ])
+    [ rne; bits ]
+
+(* Here |x| >= |y| > 0 and both operands are finite. Align the significands
+   in units of y's low bit. Truncation on magnitudes is integer division,
+   so the remainder is (mx * 2^(ex - ey)) mod my. No rounded quotient or
+   wide bit-vector division, even at the largest possible exponent gap. *)
+let remainder_magnitude x y =
+  let ex, mx = binary64_parts x and ey, my = binary64_parts y in
+  let gap = app_ "bvsub" [ ex; ey ] in
+  (* The gap fits in 11 bits. Each set bit i contributes 2^(2^i). *)
+  let factor i =
+    ite
+      (eq (extract_bits i i gap) (atom "#b1"))
+      (int_zk (Z.shift_left Z.one (1 lsl i)))
+      (int_k 1)
+  in
+  let aligned = app_ "*" (app_ "bv2int" [ mx ] :: List.init 11 factor) in
+  let exact = app_ "mod" [ aligned; app_ "bv2int" [ my ] ] in
+  (* Power-of-two moduli need only the low bits. This keeps proofs such as
+     divisibility by one entirely in the floating-point/bit-vector theory. *)
+  let mask = app_ "bvsub" [ my; bv_k 53 Z.one ] in
+  let shift = app (list [ atom "_"; atom "zero_extend"; atom "42" ]) [ gap ] in
+  let low = app_ "bvand" [ app_ "bvshl" [ mx; shift ]; mask ] in
+  let rem =
+    ite
+      (eq (app_ "bvand" [ my; mask ]) (bv_k 53 Z.zero))
+      low
+      (app (list [ atom "_"; atom "int2bv"; atom "53" ]) [ exact ])
+  in
+  (* rem < my < 2^53. Both scaling steps are exact: the result fits
+     below |y| and is an integer multiple of at least 2^-1074. *)
+  let scale = app_ "fp" [ atom "#b0"; ey; bv_k 52 Z.zero ] in
+  fp_arith "fp.mul"
+    (fp_arith "fp.mul" (unsigned_number rem) (number_literal 0x1p-52))
+    scale
+
+(* ECMAScript Number::remainder. Share the definition across nested uses. *)
+let def_number_remainder =
+  let x = atom "x" and y = atom "y" in
+  let absolute = fp_un "fp.abs" in
+  let signed magnitude =
+    ite (fp_un "fp.isNegative" x) (fp_un "fp.neg" magnitude) magnitude
+  in
+  let safe v =
+    bool_and (fp_integral v)
+      (fp_bin "fp.leq" (absolute v) (number_literal 9007199254740991.))
+  in
+  (* Both absolute values and the unsigned remainder fit exactly in 53 bits.
+     Restore the dividend's sign even for zero. bvurem alone would return
+     the dividend for a zero divisor. *)
+  let integer =
+    let bits v =
+      app
+        (list [ atom "_"; atom "fp.to_ubv"; atom "53" ])
+        [ atom "RTZ"; absolute v ]
+    in
+    signed (unsigned_number (app_ "bvurem" [ bits x; bits y ]))
+  in
+  let general =
+    ite
+      (bool_or (bool_not (fp_finite x)) (fp_un "fp.isNaN" y))
+      (number_literal nan)
+      (ite
+         (fp_bin "fp.lt" (absolute x) (absolute y))
+         x
+         (signed (remainder_magnitude x y)))
+  in
+  let result =
+    ite (fp_un "fp.isZero" y) (number_literal nan)
+      (ite (bool_and (safe x) (safe y)) integer general)
+  in
+  make_definition
+    [
+      define_fun "gil_number_remainder"
+        [ ("x", t_number); ("y", t_number) ]
+        t_number result;
+    ]
+
 let encode_binop (op : BinOp.t) (p1 : Encoding.t) (p2 : Encoding.t) : Encoding.t
     =
   let open Encoding in
@@ -1409,6 +1508,11 @@ let encode_binop (op : BinOp.t) (p1 : Encoding.t) (p2 : Encoding.t) : Encoding.t
       let>- p1 = get_num p1 in
       let>- p2 = get_num p2 in
       fp_arith "fp.div" p1.expr p2.expr >- NumberType
+  | FMod ->
+      let>- p1 = get_num p1 in
+      let>- p2 = get_num p2 in
+      require_definition def_number_remainder;
+      app_ "gil_number_remainder" [ p1.expr; p2.expr ] >- NumberType
   | FLessThan ->
       let>- p1 = get_num p1 in
       let>- p2 = get_num p2 in
@@ -1530,7 +1634,6 @@ let encode_binop (op : BinOp.t) (p1 : Encoding.t) (p2 : Encoding.t) : Encoding.t
       in
       app (List [ atom "_"; atom "to_fp"; atom "11"; atom "53" ]) [ rne; bits ]
       >- NumberType
-  | FMod
   | Utf16Less
   | StrLess
   | BitwiseAnd
@@ -1796,10 +1899,7 @@ let encode_unop ~llen_lvars ~e (op : UnOp.t) le =
       >- NumberType
   | IsInt ->
       let>- le = get_num le in
-      bool_and (fp_finite le.expr)
-        (fp_bin "fp.eq" le.expr
-           (app_ "fp.roundToIntegral" [ atom "RTZ"; le.expr ]))
-      >- BooleanType
+      fp_integral le.expr >- BooleanType
   | M_isNaN ->
       let>- le = get_num le in
       fp_un "fp.isNaN" le.expr >- BooleanType
