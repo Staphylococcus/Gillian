@@ -788,7 +788,13 @@ let case_plans ~preds kb a =
       in
       if SS.is_empty numeric || not (List.exists competing atoms) then [ primary ]
       else
-        let exact, rest = List.partition competing atoms in
+        (* Aliases can connect the numeric witness to an exact constraint
+           that never names it directly. Keep the whole exact-first order. *)
+        let exact, rest =
+          List.partition
+            (function Asrt.Pure (BinOp (_, ValueEqual, _)) -> true | _ -> false)
+            atoms
+        in
         (match plan_atoms ~prefer_direct:false ~preds kb (exact @ rest) with
         | Ok other when not (List.equal equal_step steps other) ->
             [ primary; Ok other ]

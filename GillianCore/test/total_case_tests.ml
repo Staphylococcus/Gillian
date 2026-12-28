@@ -1374,6 +1374,20 @@ let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ( "exact arithmetic through an alias",
+        check_call
+          {|
+spec answer() [[ emp ]] [[ (ret == #x) * (#x v== #y) * (-0.0 - #y v== 0.0) ]] normal
+proc answer() { ret := 0.0; return };
+|}
+          `Valid );
+      ( "reversed exact arithmetic through an alias",
+        check_call
+          {|
+spec answer() [[ emp ]] [[ (ret == #x) * (#x v== #y) * (0.0 v== -0.0 - #y) ]] normal
+proc answer() { ret := 0.0; return };
+|}
+          `Valid );
       ( "arithmetic determines the zero sign",
         witness "ret == #w" "-0.0 - #w v== 0.0" `Valid );
       ( "reversed arithmetic determines the zero sign",
