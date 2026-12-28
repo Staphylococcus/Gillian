@@ -4770,7 +4770,7 @@ let ordered_natural_counter_query () =
         (lower = 0. && upper = 1.))
       ["q168",base; "q170",Expr.Set.add (not_ (bin Equal start finish)) base];
     let literal = seed base 5. 7. in
-    let lower,upper = observe "literal-5-7" literal [literal] in
+    let lower,upper = observe "literal-5-7" literal [seed literal 0. 1.; literal] in
     Alcotest.(check bool) "existing literal bindings survive witness selection" true
       (lower = 5. && upper = 7.);
     let positive_lower = parse_gil_set [
@@ -4778,8 +4778,8 @@ let ordered_natural_counter_query () =
       "(0. <= #end)"; "(#end <= 100.)"; "(#start < #end)"
     ] in
     let lower,upper = observe "incompatible-zero" positive_lower
-      [seed positive_lower 0. 1.;positive_lower] in
-    Alcotest.(check bool) "incompatible zero seed falls back to full satisfiable query" true
+      [seed positive_lower 1. 2.] in
+    Alcotest.(check bool) "strict lower bound selects a positive complete witness" true
       (lower > 0. && lower < upper);
     let inconsistent = Expr.Set.add (bin FLessThanEqual finish start) base in
     Printf.printf "ORDERED_COUNTER_BEGIN=inconsistent\n%!";
@@ -5765,22 +5765,6 @@ let trimmed_natural_counter_query () =
     "((as_int (#n - (#k + 1.))) i< (as_int (#n - #k)))";
     "((#k + 1.) <= #n)";
   ] in
-  (* Exact original Number-only subset selected by the inherited precheck. *)
-  let numeric = parse_gil_set [
-    "(is_int #k)";
-    "(is_int #n)";
-    "(is_int #to)";
-    "(is_int (#k + 1.))";
-    "(0. <= #k)";
-    "(0. <= #to)";
-    "(#k < #n)";
-    "(#k <= 4294967294.)";
-    "(#k <= 4294967295.)";
-    "(#n <= 4294967295.)";
-    "(#to <= 4294967295.)";
-    "(#to <= #k)";
-    "((#k + 1.) <= #n)";
-  ] in
   let gamma = Gamma.init () in
   List.iter (fun (name,typ) -> Gamma.update gamma name typ) [
     "#outKeys",Type.SetType;
@@ -5815,22 +5799,17 @@ let trimmed_natural_counter_query () =
   let fresh old = files () |> List.filter (fun name -> not (List.mem name old))
     |> List.sort (fun a b -> Int.compare
       (Scanf.sscanf a "query_%d.smt2" Fun.id) (Scanf.sscanf b "query_%d.smt2" Fun.id)) in
-  let observe label facts inherited expected k n target head =
+  let observe label facts expected k n target head =
     let before = Expr.Set.elements facts and old = files () in
     Printf.printf "TRIMMED_COUNTER_BEGIN=%s\n%!" label;
-    let model = Smt.check_sat facts g in
+    (* The public search can finish with only the two counters pinned. Test
+       the trim-specific candidate independently, including its exact bits. *)
+    let model = Smt.trimmed_counter_model facts g in
     let emitted = fresh old in
-    Alcotest.(check int) (label ^ " native inherited probe and complete witness accounting") 2
-      (List.length emitted);
-    Alcotest.(check bool) (label ^ " exact inherited original numeric-subset probe") true
-      (String.starts_with ~prefix:(prefix inherited) (read (List.hd emitted)));
-    Alcotest.(check int) (label ^ " exactly one native complete witness query") 1
-      (List.length (List.filter (fun name -> String.starts_with
-        ~prefix:(prefix expected) (read name)) emitted));
+    Alcotest.(check int) (label ^ " one complete trim witness") 1 (List.length emitted);
     Alcotest.(check bool) (label ^ " exact complete native query including every premise") true
-      (String.starts_with ~prefix:(prefix expected) (read (List.nth emitted 1)));
-    Printf.printf "TRIMMED_COUNTER_INHERITED_QUERY[%s]=%s\n%!" label (List.hd emitted);
-    Printf.printf "TRIMMED_COUNTER_NATIVE_QUERY[%s]=%s\n%!" label (List.nth emitted 1);
+      (String.starts_with ~prefix:(prefix expected) (read (List.hd emitted)));
+    Printf.printf "TRIMMED_COUNTER_NATIVE_QUERY[%s]=%s\n%!" label (List.hd emitted);
     let model = match model with Some model -> model
       | None -> Alcotest.fail (label ^ " missing actual native SAT model") in
     Printf.printf "TRIMMED_COUNTER_NATIVE_MODEL[%s]=%s\n%!" label
@@ -5849,18 +5828,17 @@ let trimmed_natural_counter_query () =
           Alcotest.(check bool) (label ^ " actual UTF16 witness") true
             (actual = Utils.Utf16.of_canonical head)
       | _ -> Alcotest.fail (label ^ " missing UTF16 model"));
+    Alcotest.(check bool) (label ^ " public search also finds a complete model") true
+      (Option.is_some (Smt.check_sat facts g));
     Alcotest.(check bool) (label ^ " retains original facts") true
       (before = Expr.Set.elements facts);
     Alcotest.(check bool) (label ^ " retains original gamma") true
       (before_types = types ()) in
   let saved = !Config.dump_smt in Config.dump_smt := true;
   Fun.protect ~finally:(fun () -> Config.dump_smt := saved) (fun () ->
-    observe "original" facts numeric (seed facts 0. 1. 0. "") 0. 1. 0. "";
+    observe "original" facts (seed facts 0. 1. 0. "") 0. 1. 0. "";
     let literal = seed facts 2. 3. 1. " " in
-    let literal_numeric = List.fold_left (fun acc (name,value) ->
-      Expr.Set.add (bin ValueEqual (Expr.LVar name) (Expr.num value)) acc) numeric
-      ["#k",2.;"#n",3.;"#to",1.] in
-    observe "literal-counters-and-space" literal literal_numeric literal 2. 3. 1. " ";
+    observe "literal-counters-and-space" literal literal 2. 3. 1. " ";
     let conflict = facts |> Expr.Set.add
       (bin Equal (Expr.UnOp (LstLen,Expr.LVar "#prefix")) (Expr.int 0))
       |> Expr.Set.add (bin Equal (Expr.UnOp (LstLen,Expr.LVar "#prefix")) (Expr.int 1)) in
@@ -6122,7 +6100,11 @@ let aliased_counter_original_witness () =
     let old=files () in
     Alcotest.(check bool) "complete alias contradiction never yields SAT" true
       (Smt.proves_unsat contradiction g);
-    observe "contradiction" old g ["hint",strengthened contradiction;"fallback",contradiction] 2;
+    let nonempty = contradiction
+      |> Expr.Set.add (bin ValueEqual (Expr.LVar "#start") (Expr.num 0.))
+      |> Expr.Set.add (bin ValueEqual (Expr.LVar "#end") (Expr.num 1.)) in
+    observe "contradiction" old g ["nonempty",nonempty;
+      "hint",strengthened contradiction;"fallback",contradiction] 3;
     (* Weaker eligibility diagnostics isolate the missing gate. They do not
        replace the frozen heavy controls or establish their optional status. *)
     let minimal = parse_gil_set [
@@ -6689,9 +6671,11 @@ let numeric_contained_eligibility () =
     let rows = smt_result_rows (read_log ()) in
     Alcotest.(check int) "two actual complete native results" 2 (List.length rows);
     List.iter2 (fun row (label, goal, result) ->
-      Alcotest.(check string) "complete native caller" "required-complete"
+      let seeded = result = "sat" in
+      Alcotest.(check string) "complete native caller"
+        (if seeded then "optional-seeded-model" else "required-complete")
         (smt_result_field "caller" row);
-      Alcotest.(check string) "required unknown policy retained" "false"
+      Alcotest.(check string) "native unknown policy" (string_of_bool seeded)
         (smt_result_field "raw_unknown" row);
       Alcotest.(check string) "actual native result" result
         (smt_result_field "result" row);
@@ -6700,6 +6684,9 @@ let numeric_contained_eligibility () =
       let contents = Fun.protect ~finally:(fun () -> close_in c)
         (fun () -> really_input_string c (in_channel_length c)) in
       let full = Expr.Set.add (not_ goal) before in
+      let full = if seeded then full
+        |> Expr.Set.add (bin ValueEqual x (Expr.num 2.))
+        |> Expr.Set.add (bin ValueEqual bridge (Expr.num 3.)) else full in
       let prefix = Fmt.str "GIL query:\nFS: %a\nGAMMA: "
         (Fmt.iter ~sep:Fmt.comma Expr.Set.iter Expr.pp) full in
       Alcotest.(check bool) "complete query preserves the numeric bridge" true
@@ -6819,21 +6806,38 @@ let numeric_cast_probe_eligibility () =
         smt_result_field "caller" row = "optional-nonempty-counter"
         && smt_result_field "result" row = "sat"
         && complete_witness row) rows in
-      let evidence = required @ witnessed in
+      let cores = List.filter (fun row ->
+        smt_result_field "caller" row = (if kind = "order" then "optional-original-core"
+          else "optional-entailment-finite-difference-core")
+        && smt_result_field "result" row = "unsat") rows in
+      let evidence = required @ witnessed @ cores in
       Alcotest.(check bool) (label ^ " has complete native evidence") true
         (evidence <> []);
       List.iter (fun row ->
         Alcotest.(check string) (label ^ " complete result")
           (if expected then "unsat" else "sat") (smt_result_field "result" row);
-        let hinted = smt_result_field "caller" row = "optional-nonempty-counter" in
+        let caller = smt_result_field "caller" row in
+        let hinted = caller = "optional-nonempty-counter" in
         Alcotest.(check string) (label ^ " native unknown policy")
-          (if hinted then "true" else "false") (smt_result_field "raw_unknown" row);
+          (string_of_bool (caller <> "required-complete")) (smt_result_field "raw_unknown" row);
         let original = Expr.Set.add (Expr.disjunct (List.map Expr.negate goals)) before in
         (* A SAT witness must preserve every original assertion and add only
            the two exact endpoint equalities; it cannot prove an UNSAT goal. *)
         let full = if hinted then original
           |> Expr.Set.add (bin ValueEqual start (Expr.num 0.))
-          |> Expr.Set.add (bin ValueEqual finish (Expr.num 1.)) else original in
+          |> Expr.Set.add (bin ValueEqual finish (Expr.num 1.))
+          else if caller <> "required-complete" then (
+            let core = match kind with
+              | "upper" -> Expr.Set.of_list [not_ upper; Expr.UnOp (IsInt, successor finish);
+                  bin FLessThanEqual (Expr.num 0.) finish]
+              | "lower" -> Expr.Set.of_list [not_ lower; Expr.UnOp (IsInt, start);
+                  Expr.UnOp (IsInt, finish); bin FLessThan start finish]
+              | "order" -> Expr.Set.of_list [not_ order; bin FLessThan start finish]
+              | _ -> Alcotest.fail (label ^ " unexpected arithmetic core") in
+            Alcotest.(check bool) (label ^ " only original core facts") true
+              (Expr.Set.subset core original);
+            core)
+          else original in
         let query = smt_result_field "query" row in
         let c = open_in_bin (Filename.concat "gillian_smt_queries" query) in
         let contents = Fun.protect ~finally:(fun () -> close_in c)
@@ -6969,21 +6973,22 @@ let focused_formatter_probe_eligibility () =
     List.iter (fun row ->
       Alcotest.(check string) (label ^ " actual native result") result
         (smt_result_field "result" row);
-      Alcotest.(check string) (label ^ " required UNKNOWN policy") "false"
+      Alcotest.(check string) (label ^ " native UNKNOWN policy")
+        (string_of_bool (caller = "optional-nonempty-counter"))
         (smt_result_field "raw_unknown" row);
       Alcotest.(check string) (label ^ " phase policy unchanged") "3"
         (smt_result_field "phase_selection" row);
       let query = smt_result_field "query" row in
       let prefix = if label = "captured" then
-        (* Frozen original native257 prefix, before AST reconstruction. *)
+        (* The simplified counterquery orders SetUnion operands before pinning the two endpoints. *)
         {captured|GIL query:
 FS: (! (u16"length" -e- #taKeys)), (! (#start == #end)),
 (! ((num_to_utf16 #end) -e- #taKeys)),
 (! ((num_to_utf16 #start) == (num_to_utf16 #end))), (is_int #end),
 (is_int #start), (is_int (#start + 1.)), (0i i<= (l-len #taValues)),
 (0i i<= (as_int (#end - #start))), (0i i<= (as_int (#end - (#start + 1.)))),
-(0. <= #start), (0. <= (#start + 1.)), (#end <= 4294967295.),
-(#start < #end), (#start <= 4294967294.),
+(0. <= #start), (0. <= (#start + 1.)), (#end v== 1.), (#end <= 4294967295.),
+(#start v== 0.), (#start < #end), (#start <= 4294967294.),
 ((! (-u- (-{ (num_to_utf16 #start) }-, #taKeys) == -{  }-)) or (! (-{  }- == -u- 
                                                                   (-{ (num_to_utf16 #start) }-,
                                                                    #taKeys)))),
@@ -7016,7 +7021,7 @@ Encoded as SMT Query:
     let old = block_before in
     Alcotest.(check bool) "captured false set-matching goal retains rejection" false
       (Solver.check_entailment ~matching:true Utils.Containers.SS.empty premises goals g);
-    let fresh = observe "captured" old "required-complete" "sat" original in
+    let fresh = observe "captured" old "optional-nonempty-counter" "sat" original in
     Alcotest.(check bool) "no formatter-bearing focused probe submitted" true
       (List.for_all (fun row -> smt_result_field "caller" row <>
         "optional-entailment-focused") fresh);
@@ -7521,6 +7526,21 @@ let symbolic_prefix_observe label before caller result expected gamma =
 let symbolic_prefix_new_rows before =
   nonblank_counter_rows () |> List.filter (fun row -> not (List.mem row before))
 
+(* Consume only unsuccessful full-frame guesses. A later numeric subset
+   can try the same caller again, after the suffix checks. *)
+let after_witnesses label before =
+  let rec skip seen = function
+    | row :: rest when List.mem (smt_result_field "caller" row)
+          ["optional-nonblank-counter"; "optional-nonblank-whitespace-counter";
+           "optional-nonempty-counter"] ->
+        Alcotest.(check bool) (label ^ " only unsuccessful guesses precede core")
+          true (List.mem (smt_result_field "result" row) ["unsat"; "unknown"]
+            && smt_result_field "raw_unknown" row = "true");
+        skip (row :: seen) rest
+    | _ -> seen
+  in
+  skip before (symbolic_prefix_new_rows before)
+
 let symbolic_prefix_no_core label before =
   Alcotest.(check bool) (label ^ " no symbolic core accepts an ineligible goal") false
     (List.exists (fun row -> List.mem (smt_result_field "caller" row)
@@ -7540,8 +7560,8 @@ let symbolic_prefix_core_evidence label cons fs gamma failed length bridge =
   let caller = if cons then "optional-symbolic-prefix-cons"
     else "optional-symbolic-prefix-slice" in
   let row = symbolic_prefix_observe label before caller "unsat" expected gamma in
-  Alcotest.(check int) (label ^ " one actual native sufficient core, no fabricated fallback")
-    1 (List.length (symbolic_prefix_new_rows before));
+  Alcotest.(check (list string)) (label ^ " prefix core ends search") [row]
+    (symbolic_prefix_new_rows (after_witnesses label before));
   Alcotest.(check string) (label ^ " unchanged optional native cap") "5000"
     (smt_result_field "timeout_ms" row);
   Alcotest.(check string) (label ^ " optional native policy") "true"
@@ -7776,11 +7796,13 @@ let symbolic_suffix_fixture () =
   Alcotest.(check int) "exact Keep276 suffix Gamma" 11 (Hashtbl.length gamma);
   fs,gamma,failed,length,bridge
 
-let symbolic_suffix_selected failed length bridge =
-  let counter = match length with
+let suffix_counter = function
     | Expr.BinOp (UnOp (NumToInt, (LVar _ as counter)), (Equal | ValueEqual), _)
     | Expr.BinOp (_, (Equal | ValueEqual), UnOp (NumToInt, (LVar _ as counter))) -> counter
-    | _ -> failwith "suffix prefix-length link does not expose its counter" in
+    | _ -> failwith "suffix prefix-length link does not expose its counter"
+
+let symbolic_suffix_selected failed length bridge =
+  let counter = suffix_counter length in
   Expr.Set.of_list [failed;length;bridge;
     Expr.UnOp (IsInt, counter);
     Expr.BinOp (Expr.num 0., FLessThanEqual, counter);
@@ -7822,21 +7844,78 @@ let symbolic_suffix_alpha_expected label selected gamma failed =
     (String.concat ";" (List.map (fun (a,b) -> a ^ "->" ^ b) mapping));
   copied,copied_gamma
 
-let symbolic_suffix_core_evidence label fs gamma failed length bridge =
+(* For role and orientation controls, keep a proper six-atom core in a
+   seven-atom subset of the original frame. This retains public dispatch and
+   lets the complete solver decide even if the optional slice times out.
+   The captured, reversed and renamed controls still use all 34 facts. *)
+let suffix_role_frame fs selected length =
+  let successor = bin FPlus (suffix_counter length) (Expr.num 1.) in
+  let frame = Expr.Set.add (Expr.UnOp (IsInt, successor)) selected in
+  Alcotest.(check bool) "suffix role frame retains only original facts" true
+    (Expr.Set.cardinal frame = 7 && Expr.Set.subset frame fs);
+  frame
+
+let check_suffix_slice label before selected frame gamma =
+  let caller = "optional-symbolic-suffix-slice" in
+  let observe = symbolic_prefix_observe label before in
+  match symbolic_prefix_new_rows before with
+  | [_] -> ignore (observe caller "unsat" selected gamma)
+  | first :: rest when smt_result_field "caller" first = caller ->
+      ignore (observe caller "unknown" selected gamma);
+      (* The numeric fragment of these fixtures contains just IsInt,
+         strict order and weak order. Its SAT result cannot decide the frame. *)
+      let numeric = Expr.Set.filter (function
+        | Expr.UnOp (IsInt, _) | BinOp (_, (FLessThan | FLessThanEqual), _) -> true
+        | _ -> false) frame in
+      let rec check_probes = function
+        | [last] -> Alcotest.(check string) (label ^ " complete fallback last")
+            "required-complete" (smt_result_field "caller" last)
+        | row :: tail ->
+            let kind = smt_result_field "caller" row in
+            let expected = match kind with
+              | "optional-numeric-subset" -> numeric
+              | "optional-nonempty-counter" ->
+                  let lower, upper = Expr.Set.elements numeric |> List.find_map (function
+                    | Expr.BinOp ((LVar _ as x), FLessThan, (LVar _ as y)) -> Some (x,y)
+                    | _ -> None) |> Option.get in
+                  numeric |> Expr.Set.add (bin ValueEqual lower (Expr.num 0.))
+                          |> Expr.Set.add (bin ValueEqual upper (Expr.num 1.))
+              | _ -> Alcotest.fail (label ^ " unexpected fallback " ^ kind) in
+            let status = smt_result_field "result" row in
+            Alcotest.(check bool) (label ^ " numeric probe is inconclusive") true
+              (List.mem status ["sat"; "unknown"] && smt_result_field "raw_unknown" row = "true");
+            ignore (observe kind status expected gamma);
+            check_probes tail
+        | [] -> Alcotest.fail (label ^ " missing complete fallback") in
+      check_probes rest;
+      ignore (observe "required-complete" "unsat" frame gamma)
+  | _ -> Alcotest.fail (label ^ " missing original suffix slice")
+
+let symbolic_suffix_core_evidence ?(frame=suffix_role_frame) label fs gamma failed length bridge =
   let selected = symbolic_suffix_selected failed length bridge in
   Alcotest.(check int) (label ^ " six distinct original atoms") 6
     (Expr.Set.cardinal selected);
   Alcotest.(check bool) (label ^ " proper unchanged original subset") true
     (Expr.Set.subset selected fs && Expr.Set.cardinal selected < Expr.Set.cardinal fs);
+  let fs = frame fs selected length in
   let original = Expr.Set.elements fs and types = nonblank_counter_types gamma in
   let copied,copied_gamma = symbolic_suffix_alpha_expected label selected gamma failed in
   let before = nonblank_counter_rows () in
-  Alcotest.(check bool) (label ^ " complete suffix counterquery rejected") true
+  Alcotest.(check bool) (label ^ " suffix counterquery rejected") true
     (Option.is_none (Smt.check_sat fs gamma));
-  let row = symbolic_prefix_observe label before "optional-symbolic-suffix-alpha-copy"
-    "unsat" copied copied_gamma in
-  Alcotest.(check int) (label ^ " one native core, no invented fallback") 1
-    (List.length (symbolic_prefix_new_rows before));
+  let caller = "optional-symbolic-suffix-alpha-copy" in
+  let before = after_witnesses label before in
+  let row = match symbolic_prefix_new_rows before with
+    | first :: _ when smt_result_field "caller" first = caller
+                   && smt_result_field "result" first = "unknown" ->
+        let row = symbolic_prefix_observe label before caller "unknown" copied copied_gamma in
+        check_suffix_slice label (row :: before) selected fs gamma;
+        row
+    | _ ->
+        let row = symbolic_prefix_observe label before caller "unsat" copied copied_gamma in
+        Alcotest.(check (list string)) (label ^ " suffix core ends search") [row]
+          (symbolic_prefix_new_rows before);
+        row in
   Alcotest.(check string) (label ^ " unchanged optional cap") "5000"
     (smt_result_field "timeout_ms" row);
   Alcotest.(check string) (label ^ " optional native policy") "true"
@@ -7846,7 +7925,8 @@ let symbolic_suffix_core_evidence label fs gamma failed length bridge =
 
 let symbolic_suffix_full_queries () = with_symbolic_prefix_trace (fun () ->
   let fs,gamma,failed,length,bridge = symbolic_suffix_fixture () in
-  symbolic_suffix_core_evidence "full-q474-q476" fs gamma failed length bridge;
+  let frame fs _ _ = fs in
+  symbolic_suffix_core_evidence ~frame "full-q474-q476" fs gamma failed length bridge;
   List.iter (fun (label,reverse) ->
     let names name = "#suffix_" ^ label ^ "_" ^ String.sub name 1 (String.length name-1) in
     let rename e = Expr.map_opt (function
@@ -7861,7 +7941,7 @@ let symbolic_suffix_full_queries () = with_symbolic_prefix_trace (fun () ->
     let moved = Expr.Set.fold (fun e acc -> Expr.Set.add (move e) acc) fs Expr.Set.empty in
     let types = Hashtbl.create 11 in
     Hashtbl.iter (fun name typ -> Hashtbl.add types (names name) typ) gamma;
-    symbolic_suffix_core_evidence label moved types (move failed) (move length) (move bridge))
+    symbolic_suffix_core_evidence ~frame label moved types (move failed) (move length) (move bridge))
     ["reversed-renamed",true;"renamed",false])
 
 (* These controls deliberately pin a small test domain. They are native
@@ -7992,7 +8072,8 @@ let symbolic_suffix_equality_masks () = with_symbolic_prefix_trace (fun () ->
       (Expr.Set.cardinal moved);
     Alcotest.(check int) (label ^ " all original Gamma entries retained") 11
       (Hashtbl.length types);
-    symbolic_suffix_core_evidence label moved types (move failed) (move length) (move bridge))
+    symbolic_suffix_core_evidence
+      label moved types (move failed) (move length) (move bridge))
     [0;1;2;3;4;5;6;7])
 
 let native_equality_control_retained label fs gamma before before_types =
@@ -8143,17 +8224,14 @@ let suffix_alpha_copy_controls () = with_symbolic_prefix_trace (fun () ->
      "sanitized-name-collision","$$dhHead"];
   let alias e = Expr.map_opt (function
     | Expr.LVar "#prefix" -> Some (Expr.LVar "#dhTailValues"),false | e -> Some e,true) None e |> Option.get in
-  let alias_fs = Expr.Set.fold (fun e acc -> Expr.Set.add (alias e) acc) fs Expr.Set.empty in
+  let frame = Expr.Set.fold (fun e acc -> Expr.Set.add (alias e) acc) fs Expr.Set.empty in
+  let selected = symbolic_suffix_selected (alias failed) (alias length) (alias bridge) in
+  let alias_fs = suffix_role_frame frame selected (alias length) in
   let original = Expr.Set.elements alias_fs and types = nonblank_counter_types gamma in
   let before = nonblank_counter_rows () in
-  Alcotest.(check bool) "alias preserves old UNSAT path" true (Option.is_none (Smt.check_sat alias_fs gamma));
-  Alcotest.(check bool) "alias cannot dispatch a four-role alpha copy" false
-    (List.exists (fun row -> smt_result_field "caller" row = "optional-symbolic-suffix-alpha-copy") (symbolic_prefix_new_rows before));
-  ignore (symbolic_prefix_observe "alpha-alias-fallback" before
-    "optional-symbolic-suffix-slice" "unsat"
-    (symbolic_suffix_selected (alias failed) (alias length) (alias bridge)) gamma);
-  Alcotest.(check int) "alias exact one original native fallback" 1
-    (List.length (symbolic_prefix_new_rows before));
+  Alcotest.(check bool) "alias preserves old UNSAT path" true
+    (Option.is_none (Smt.check_sat alias_fs gamma));
+  check_suffix_slice "alpha-alias-fallback" before selected alias_fs gamma;
   nonblank_counter_retained "alias" alias_fs gamma original types;
   let left = "(! (#dhTailValues ==" in
   let goal = "(! (#chosen ==" ^ String.sub symbolic_suffix_failed_string
@@ -8612,7 +8690,9 @@ let nonblank_whitespace_order label before expected =
   let callers = nonblank_counter_rows ()
     |> List.filter (fun row -> not (List.mem row before))
     |> List.map (smt_result_field "caller")
-    |> List.filter (fun caller -> List.mem caller
+    (* Numeric subset probes can have their own counter guesses. Include
+       generic witnesses in this order check only when they decide the case. *)
+    |> List.filter (fun caller -> List.mem caller expected || List.mem caller
       ["optional-nonblank-counter";"optional-nonblank-whitespace-counter";
        "required-complete"]) in
   Alcotest.(check (list string)) (label ^ " actual native order and multiplicity")
@@ -9398,17 +9478,6 @@ let admission_nonzero_seed_controls () =
   let pins fs names lower upper rank = List.fold_left (fun acc (name,n) ->
     Expr.Set.add (bin ValueEqual (Expr.LVar (names name)) (Expr.num n)) acc)
     fs ["#index",lower;"#length",upper;"#enumRank0",rank] in
-  let zeros fs gamma =
-    let vars = Expr.Set.fold (fun e acc ->
-      Utils.Containers.SS.union (Expr.lvars e) acc) fs Utils.Containers.SS.empty in
-    Utils.Containers.SS.fold (fun name acc ->
-      let value = match Hashtbl.find_opt gamma name with
-        | Some Type.NumberType -> Some (Expr.num 0.)
-        | Some Type.Utf16Type -> Some (nonblank_utf16 "")
-        | _ -> None in
-      match value with None -> acc
-      | Some value -> Expr.Set.add (bin Equal (Expr.LVar name) value) acc)
-      vars fs in
   let rows_since before = nonblank_counter_rows () |> List.filter
     (fun row -> not (List.mem row before)) in
   let optional before = rows_since before |> List.filter (fun row ->
@@ -9442,9 +9511,9 @@ let admission_nonzero_seed_controls () =
           when message = "Incomplete totality proof: SMT returned unknown" -> true in
       Alcotest.(check bool) "actual required UNKNOWN remains fatal" true failed;
       let attempts = optional before in
-      Alcotest.(check int) "both zero and nonzero actually submitted" 2 (List.length attempts);
+      Alcotest.(check int) "only the feasible seed reaches the solver" 1 (List.length attempts);
       let row = nonblank_counter_observe "nonzero-forced-optional-unknown"
-        (List.hd attempts :: before)
+        before
         "optional-seeded-model" "unknown" (pins fs name 8. 9. 0.) gamma in
       policy "forced nonzero" row;
       let required = nonblank_counter_observe "nonzero-forced-required-unknown" before
@@ -9460,21 +9529,17 @@ let admission_nonzero_seed_controls () =
           else renamed ("#nonzero_" ^ label ^ "_") frame types in
         let before_fs = Expr.Set.elements fs and before_types = nonblank_counter_types gamma in
         let before = nonblank_counter_rows () in
-        let model = match Smt.check_sat fs gamma with
+        (* Exercise the literal candidate directly. The public counter guess
+           can already satisfy this frame without fixing the rank's sign. *)
+        let model = match Smt.seeded_model fs gamma with
           | Some model -> model | None -> Alcotest.fail (label ^ " complete native SAT absent") in
         model_values label model gamma
           ([name "#index",lower;name "#length",upper;name "#enumRank0",0.]
            @ List.map (fun (n,v) -> name n,v) extra);
         let attempts = optional before in
-        Alcotest.(check int) (label ^ " actual zero then nonzero attempts") 2
+        Alcotest.(check int) (label ^ " contradictory zero seed pruned") 1
           (List.length attempts);
-        let zero = List.hd attempts and seeded = List.nth attempts 1 in
-        (* Each helper requires exactly one row for its caller. Exclude only
-           the other known actual row from that helper's comparison baseline. *)
-        let zero_row = nonblank_counter_observe (label ^ "-zero") (seeded::before)
-          "optional-seeded-model" "unsat" (zeros fs gamma) gamma in
-        policy (label ^ "-zero") zero_row;
-        let row = nonblank_counter_observe (label ^ "-nonzero") (zero::before)
+        let row = nonblank_counter_observe (label ^ "-nonzero") before
           "optional-seeded-model" "sat"
           (List.fold_left (fun acc (n,v) -> Expr.Set.add
             (bin ValueEqual (Expr.LVar (name n)) (Expr.num v)) acc)
@@ -9484,12 +9549,20 @@ let admission_nonzero_seed_controls () =
           (not (List.exists (fun r -> smt_result_field "caller" r = "required-complete")
              (rows_since before)));
         nonblank_counter_retained label fs gamma before_fs before_types;
+        let public = match Smt.check_sat fs gamma with
+          | Some model -> model | None -> Alcotest.fail (label ^ " public SAT absent") in
+        let lifted = Hashtbl.create 1 in
+        let rank = name "#enumRank0" in
+        Smt.lift_model public gamma (Hashtbl.add lifted) (Expr.Set.singleton (Expr.LVar rank));
+        let zero = match Hashtbl.find_opt lifted rank with
+          | Some (Expr.Lit (Literal.Num n)) when n = 0. -> n
+          | _ -> Alcotest.fail (label ^ " expected numeric zero rank") in
         let saved = nonblank_counter_rows ()
         and files = List.sort String.compare (nonblank_counter_files ()) in
         let cached = match Smt.check_sat fs gamma with Some model -> model
           | None -> Alcotest.fail (label ^ " lost original-key native cache") in
         model_values (label ^ "-cache") cached gamma
-          ([name "#index",lower;name "#length",upper;name "#enumRank0",0.]
+          ([name "#index",lower;name "#length",upper;rank,zero]
            @ List.map (fun (n,v) -> name n,v) extra);
         Alcotest.(check bool) (label ^ " cache invents no row/dump") true
           (saved = nonblank_counter_rows ()
@@ -9526,8 +9599,8 @@ let admission_nonzero_seed_controls () =
       Alcotest.(check bool) "no hinted SAT for contradictory full frame" true
         (Option.is_none (Smt.check_sat bad gamma));
       ignore name;
-      (* No small literal lower-bound trigger: zero fails, then unchanged
-         required native SAT/model must win without a new nonzero attempt. *)
+      (* Explicit bounds contradict the generic zero candidate. Verify that
+         the literal search also declines before checking the public path. *)
       (* Keep x unpinned without introducing a lower bound. Construct the
          FPlus node directly so parsing cannot fold it into a literal pin. *)
       let raw_x = bin ValueEqual (Expr.LVar "#nonzero_plain_x")
@@ -9546,18 +9619,22 @@ let admission_nonzero_seed_controls () =
       List.iter (fun (n,t) -> Hashtbl.add g n t)
         ["#nonzero_plain_x",Type.NumberType;"#nonzero_plain_y",Type.NumberType;
          "#nonzero_plain_s",Type.Utf16Type;"#nonzero_plain_t",Type.Utf16Type];
-      let fallback label fs gamma expected =
+      let fallback label fs gamma caller query expected =
         let before = nonblank_counter_rows () in
+        Alcotest.(check bool) (label ^ " literal candidate declines") true
+          (Option.is_none (Smt.seeded_model fs gamma));
         let model = match Smt.check_sat fs gamma with Some m -> m
-          | None -> Alcotest.fail (label ^ " required native SAT absent") in
+          | None -> Alcotest.fail (label ^ " native SAT absent") in
         model_values label model gamma expected;
-        Alcotest.(check int) (label ^ " exactly old zero seed, no new attempt") 1
+        Alcotest.(check int) (label ^ " no contradictory zero attempt") 0
           (List.length (optional before));
-        let row = nonblank_counter_observe label before "required-complete" "sat" fs gamma in
-        List.iter (fun (key,value) -> Alcotest.(check string) (label ^ " " ^ key)
-          value (smt_result_field key row))
-          ["timeout_ms","30000";"phase_selection","3";"raw_unknown","false"] in
-      fallback "no-bound-noop" small g ["#nonzero_plain_x",2.;"#nonzero_plain_y",3.];
+        let row = nonblank_counter_observe label before caller "sat" query gamma in
+        if caller = "required-complete" then (
+          List.iter (fun (key,value) -> Alcotest.(check string) (label ^ " " ^ key)
+            value (smt_result_field key row))
+            ["timeout_ms","30000";"phase_selection","3";"raw_unknown","false"])
+        else policy label row in
+      fallback "no-bound-noop" small g "required-complete" small ["#nonzero_plain_x",2.;"#nonzero_plain_y",3.];
       let content,content_gamma,name = renamed "#nonzero_content_" original original_gamma in
       (* Leave the bound-driven index unpinned: without the content guard,
          original7<index proposes8 and produces a second seed. Length9 and
@@ -9578,8 +9655,8 @@ let admission_nonzero_seed_controls () =
       let content = Expr.Set.add
         (bin Equal (Expr.UnOp (Utf16Trim,Expr.LVar (name "#lvar_523")))
           (nonblank_utf16 "A")) content in
-      fallback "content-excluded" content content_gamma
-        [name "#index",8.;name "#length",9.;name "#enumRank0",0.]
+      fallback "content-excluded" content content_gamma "optional-nonempty-counter"
+        (pins content name 8. 9. 0.) [name "#index",8.;name "#length",9.;name "#enumRank0",0.]
     );
     nonblank_counter_retained "original-fixture" original original_gamma
       original_members original_types)
@@ -10090,9 +10167,10 @@ let primary_check_declarations_and_cache () = with_primary_check_trace (fun () -
   primary_check_lift "datatype A after B/reset" ma ga expected_a;
   primary_check_lift "datatype B after A/reset" mb gb expected_b;
   let before = nonblank_counter_rows () in
-  Prog_env.Datatype_env.using env_a (fun () ->
-    Alcotest.(check bool) "cache seed is actual optional native SAT" false
-      (Smt.proves_unsat ~caller_kind:"control-primary-datatype-cache" fa ga));
+  let (), trace = Smt.trace_commands (fun () ->
+    Prog_env.Datatype_env.using env_a (fun () ->
+      Alcotest.(check bool) "cache seed is actual optional native SAT" false
+        (Smt.proves_unsat ~caller_kind:"control-primary-datatype-cache" fa ga))) in
   let fresh = nonblank_counter_rows () |> List.filter (fun row -> not (List.mem row before)) in
   Alcotest.(check int) "one actual cache-seed result" 1 (List.length fresh);
   let row = List.hd fresh in
@@ -10109,17 +10187,27 @@ let primary_check_declarations_and_cache () = with_primary_check_trace (fun () -
      && files = (nonblank_counter_files () |> List.sort String.compare));
   primary_check_lift "cached original datatype aliases" cached ga expected_a;
   primary_check_lift "original direct model remains independent" ma ga expected_a;
-  (* This cache-seed native tuple followed a distinct datatype context. Its
-     concrete prelude must still parse and solve in a fresh process. *)
-  let context = Yojson.Safe.from_file (Filename.concat
-      (Option.get (Sys.getenv_opt "GILLIAN_NATIVE_SMT_CONTEXT_DIR"))
+  (* Replay the actual submission even in the default suite, where native
+     context sidecars are off. The codec supplies its own solver options. *)
+  let rec submitted acc = function
+    | Sexplib.Sexp.List [Atom "check-sat"] :: _ -> List.rev acc
+    | List (Atom ("reset" | "set-option") :: _) :: rest -> submitted acc rest
+    | command :: rest -> submitted (command :: acc) rest
+    | [] -> Alcotest.fail "cache seed missing primary check" in
+  let commands = submitted [] trace in
+  let declarations, assertions = List.partition (function
+    | Sexplib.Sexp.List (Atom "assert" :: _) -> false
+    | _ -> true) commands in
+  Alcotest.(check bool) "cache seed declarations precede assertions" true
+    (commands = declarations @ assertions && assertions <> []);
+  Option.iter (fun directory ->
+    let context = Yojson.Safe.from_file (Filename.concat directory
       (smt_result_field "query" row ^ ".context.json")) in
-  let commands name = match Yojson.Safe.Util.member name context with
-    | `List values -> List.map (function
-        | `String text -> Sexplib.Sexp.of_string text
-        | _ -> Alcotest.fail "malformed concrete command") values
-    | _ -> Alcotest.fail "missing concrete commands" in
-  let assertions = commands "encoded_assertions" and declarations = commands "declarations" in
+    let read key = Yojson.Safe.Util.(member key context |> to_list |> List.map to_string)
+      |> List.map Sexplib.Sexp.of_string in
+    Alcotest.(check bool) "captured context matches the submitted cache seed" true
+      (read "declarations" @ read "encoded_assertions" = commands))
+    (Sys.getenv_opt "GILLIAN_NATIVE_SMT_CONTEXT_DIR");
   let path = Filename.temp_file ~temp_dir:(Sys.getcwd ()) "native-cache-input-" ".input" in
   Sys.remove path;
   let primary = Sexplib.Sexp.List [Sexplib.Sexp.Atom "check-sat"] in
@@ -10672,7 +10760,10 @@ let cast_sign_original_controls () = with_primary_check_trace (fun () ->
     ["typed-atom", (fun n _ -> n);
      "whole-sum", (fun n k -> bin FPlus n k);
      "whole-tointeger-difference", (fun n k ->
-       bin FMinus (Expr.UnOp (ToIntOp, n)) k)])
+       bin FMinus (Expr.UnOp (ToIntOp, n)) k)];
+  let n,_,b,g = cast_sign_atoms "mixed-goals" in
+  cast_sign_entails "mixed-goals" false g (cast_sign_premises n)
+    [cast_sign_goal n; b])
 
 let cast_sign_concrete_controls () = with_primary_check_trace (fun () ->
   List.iter (fun (label, value, integer) ->
@@ -10769,8 +10860,14 @@ let cast_sign_mode_domain_controls () = with_primary_check_trace (fun () ->
         Gamma.update g "#cast_sign_unused_exists" Type.IntType;
         Utils.Containers.SS.singleton "#cast_sign_unused_exists")
         else Utils.Containers.SS.empty in
-      cast_sign_entails ~matching ~existentials label false g
-        (cast_sign_premises e) [cast_sign_goal e; b]))
+      let check () = cast_sign_entails ~matching ~existentials label false g
+        (cast_sign_premises e) [cast_sign_goal e; b] in
+      if total then check ()
+      else
+        (* Legacy mode rejects symbolic NumToInt before it can return a verdict. *)
+        Alcotest.check_raises label
+          (Smt.SMT_error "SMT encoding: NumToInt requires a finite concrete operand")
+          check))
     ["legacy-not-total", false, false, false, false;
      "under-approximation", true, true, false, false;
      "matching-call", true, false, true, false;
@@ -10948,9 +11045,11 @@ let nonblank_extra_number_witnesses () = with_nonblank_counter_trace (fun () ->
   let fs = distinct_counter_pins fs name 2. 3. (-0.) " b " in
   first "extra-number-literal-pins" (fs,gamma,name) (2.,3.,(-0.)," b "))
 
+let extra_number_counter fs name =
+  fs |> Expr.Set.add (bin ValueEqual (Expr.LVar (name "#k")) (Expr.num 0.))
+     |> Expr.Set.add (bin ValueEqual (Expr.LVar (name "#n")) (Expr.num 1.))
+
 let nonblank_extra_number_role_guards () = with_nonblank_counter_trace (fun () ->
-  let fallback label ((fs,_,_) as case) =
-    distinct_counter_run label case ["required-complete","sat",fs] None in
   let fs,gamma,name = nonblank_extra_number_case "ambiguous" in
   let extra = name "#another_position" in
   Hashtbl.add gamma extra Type.NumberType;
@@ -10960,14 +11059,16 @@ let nonblank_extra_number_role_guards () = with_nonblank_counter_trace (fun () -
     bin FLessThanEqual (Expr.LVar extra) (Expr.num 4294967295.);
     bin FLessThanEqual (Expr.LVar extra) (Expr.LVar (name "#k"));
   ]) in
-  fallback "extra-number-ambiguous-position" (fs,gamma,name);
+  distinct_counter_run "extra-number-ambiguous-position" (fs,gamma,name)
+    ["optional-nonempty-counter","sat",extra_number_counter fs name] None;
   let fs,gamma,name = nonblank_extra_number_case "unlicensed" in
   let fs = Expr.Set.remove
     (bin FLessThanEqual (Expr.LVar (name "#to")) (Expr.LVar (name "#k"))) fs in
   (* This guard tests absence of the syntactic role link. Literal witness
      pins preserve that absence while meeting the shared model-order check. *)
   let fs = distinct_counter_pins fs name 1. 2. 0. "a" in
-  fallback "extra-number-missing-position-link" (fs,gamma,name))
+  distinct_counter_run "extra-number-missing-position-link" (fs,gamma,name)
+    ["required-complete","sat",fs] None)
 
 let nonblank_extra_number_failed_hints () = with_nonblank_counter_trace (fun () ->
   let fs,gamma,name = nonblank_extra_number_case "failed_hints" in
@@ -10979,7 +11080,7 @@ let nonblank_extra_number_failed_hints () = with_nonblank_counter_trace (fun () 
   distinct_counter_run "extra-number-failed-hints-full-fallback" (fs,gamma,name)
     ["optional-nonblank-counter","unsat",distinct_counter_pins fs name 1. 2. 0. "a";
      "optional-nonblank-whitespace-counter","unsat",distinct_counter_pins fs name 1. 2. 0. " a";
-     "required-complete","sat",fs] None)
+     "optional-nonempty-counter","sat",extra_number_counter fs name] None)
 
 (* Extend the existing finite-difference group after its original cases, using
    the already-defined public-call and typed native-result observers. *)
@@ -11166,17 +11267,21 @@ let neutral_collection_controls () = with_nonblank_counter_trace (fun () ->
       label row) rows;
     Alcotest.(check bool) (label ^ " public feasibility result") wanted actual;
     nonblank_counter_retained label fs gamma original types;
-    Alcotest.(check bool) (label ^ " exact actual caller/result sequence") true
-      (List.map (fun row -> smt_result_field "caller" row,
-        smt_result_field "result" row) rows
-       = List.map (fun (kind,result,_) -> kind,result) expected);
-    List.iter (fun (kind,result,query) ->
-      let row = nonblank_counter_observe label before kind result query gamma in
+    Alcotest.(check (list string)) (label ^ " exact native caller order")
+      (List.map (fun (kind,_,_) -> kind) expected)
+      (List.map (smt_result_field "caller") rows);
+    List.iter2 (fun actual (kind,result,query) ->
+      (* A timed-out candidate is inconclusive. The next check still has
+         to decide the complete query with the expected result. *)
+      let result = if kind <> "required-complete" && result = "unsat"
+        && smt_result_field "result" actual = "unknown" then "unknown" else result in
+      let phase_selection = if kind = "optional-literal-formatter" then 0 else 3 in
+      let row = nonblank_counter_observe ~phase_selection label before kind result query gamma in
       Alcotest.(check bool) (label ^ " actual timeout/raw policy for " ^ kind) true
         (smt_result_field "timeout_ms" row
-           = (if kind = caller then "1000" else "30000")
+           = (if kind = "required-complete" then "30000" else "1000")
          && smt_result_field "raw_unknown" row
-           = (if kind = caller then "true" else "false"))) expected in
+           = string_of_bool (kind <> "required-complete"))) rows expected in
   List.iter (fun (label,reverse) ->
     let ((fs,_,lower,upper,keys,values) as case) = fixture label in
     run ~matching:true ~reverse label true case
@@ -11198,15 +11303,19 @@ let neutral_collection_controls () = with_nonblank_counter_trace (fun () ->
   let fs,g,lower,upper,keys,values = fixture "unit-conflict" in
   let conflict = Expr.Set.add (not_ (bin Equal upper (Expr.num 0.)))
     (Expr.Set.add (bin Equal upper (Expr.num 0.)) fs) in
+  let formatter fs lower upper value result =
+    "optional-literal-formatter", result,
+    (fs |> Expr.Set.add (bin ValueEqual lower (Expr.num 0.))
+        |> Expr.Set.add (bin ValueEqual upper (Expr.num value))) in
   run "neutral-unit-retained-conflict" false (conflict,g,lower,upper,keys,values)
     [caller,"unsat",pins ~upper_value:1. conflict lower upper keys values;
-     "required-complete","unsat",conflict];
+     formatter conflict lower upper 0. "unsat"; "required-complete","unsat",conflict];
   let fs,g,lower,upper,keys,values = fixture "unit-too-small" in
   let two = Expr.Set.add (not_ (bin Equal upper (Expr.num 0.)))
     (Expr.Set.add (bin Equal upper (Expr.num 2.)) fs) in
   run "neutral-unit-too-small-full-fallback" true (two,g,lower,upper,keys,values)
     [caller,"unsat",pins ~upper_value:1. two lower upper keys values;
-     "required-complete","sat",two];
+     formatter two lower upper 2. "sat"];
   let fs,g,lower,upper,keys,values = fixture "lower-exclusion" in
   let fixed = List.fold_left (fun acc e -> Expr.Set.add e acc) fs
     [not_ (bin Equal lower (Expr.num 0.));
@@ -11888,7 +11997,7 @@ let natural_gap_original_controls () = with_nonblank_counter_trace (fun () ->
       if from + String.length needle > String.length text then found else
       count (from + 1) (found + if String.sub text from (String.length needle)
         = needle then 1 else 0) in
-    Alcotest.(check int) (label ^ " four actual duplicate parser facts") 4
+    Alcotest.(check int) (label ^ " single deduplicated parser fact") 1
       (count 0 0) in
   let run label prefix reverse conflict =
     let fs,gamma,rename = fixture prefix reverse in

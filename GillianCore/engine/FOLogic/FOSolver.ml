@@ -1153,7 +1153,7 @@ let original_successor_alias_facts_prove
     | _ -> false
 
 (* Use only the original positive implication premises and input types. The
-   caller invokes this pure map before simplification can learn types or merge
+   caller invokes this filter before simplification can learn types or merge
    the negated goal into a consistency query. IsInt certifies a finite Number;
    its retained nonnegative value has a nonnegative exact integer conversion.
    Original expression-domain checks remain the state checker's obligation. *)
@@ -1173,7 +1173,9 @@ let reduce_original_nonnegative_cast_goals
       | UnOp (ToIntOp, operand) -> total_number operand
       | _ -> false
     in
-    List.map
+    (* Drop only discharged conjuncts. Leaving a literal true here sends
+       its negation to SMT instead of using the empty-goal path. *)
+    List.filter
       (fun (goal : Expr.t) ->
         match goal with
         | BinOp (Lit (Int zero), ILessThanEqual, UnOp (NumToInt, operand))
@@ -1181,8 +1183,8 @@ let reduce_original_nonnegative_cast_goals
                && PFS.mem left_fs (UnOp (IsInt, operand))
                && PFS.mem left_fs
                     (BinOp (Lit (Num 0.), FLessThanEqual, operand)) ->
-            Expr.Lit (Bool true)
-        | _ -> goal)
+            false
+        | _ -> true)
       right_fs
 
 let check_entailment_simplified

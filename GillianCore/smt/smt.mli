@@ -155,6 +155,10 @@ val exec_sat :
    are independent of them. Native result logs join the actual dump filename. *)
 val proves_unsat : ?caller_kind:string -> Expr.Set.t -> (string, Type.t) Hashtbl.t -> bool
 
+(** Validate the complete trimmed-counter candidate independently of
+    earlier witness searches. A failed guess does not establish UNSAT. *)
+val trimmed_counter_model : Expr.Set.t -> (string, Type.t) Hashtbl.t -> model option
+
 (** Existing optional complete-query seed, exposed for native submission/model
     controls. A rejected or unknown guess never decides the original query. *)
 val seeded_model : Expr.Set.t -> (string, Type.t) Hashtbl.t -> model option
