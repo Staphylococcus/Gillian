@@ -357,25 +357,19 @@ proc answer() { ret := 0i; return };
   in
   match (slots, result) with
   | ( [
-        {
-          checks = [ { result = None; outcomes = []; _ } ];
-          preparation_errors = [];
-          _;
-        };
-        {
-          identity = { index = 1; _ };
-          checks = [ check ];
-          preparation_errors = [ _ ];
-          _;
-        };
-        { checks = []; preparation_errors = []; _ };
+        first;
+        ({ identity = { index = 1; _ };
+           preparation_errors = [];
+           checks = [ { outcomes = [ Incomplete (OperationError _ as error) ]; _ } ];
+           _ } as middle);
+        last;
       ],
-      Error (AnalysisFailures [ { is_preprocessing = true; _ } ] as error) ) ->
-      Alcotest.(check bool)
-        "only the failed check owns the original error" true
-        (check.result = Some (Error error)
-        && check.outcomes = [ Incomplete error ])
-  | _ -> Alcotest.fail "missing or misplaced matching plan failure"
+      Error (OperationError _) ) ->
+      Alcotest.(check bool) "only the middle case lacks a plan" true
+        (Cases.verdict first = Proved
+        && Cases.verdict middle = Unknown (Gillian_result.Error.show_brief error)
+        && Cases.verdict last = Proved)
+  | _ -> Alcotest.fail "an unresolved plan should affect only the middle case"
 
 let failed_rank () =
   with_total [ "answer" ] @@ fun () ->
@@ -1477,6 +1471,18 @@ proc answer() { ret := 0.0; return };
         rounded_witness "1.1 v== #x + 1.0" `Valid );
       ( "check floating equality after binding",
         rounded_witness "#x + 1.0 v== 1.2" `Wrong );
+      ( "lemma supplies the only postcondition witness",
+        bound_witness "1i" "0i" "(ret i< #w)" `Valid );
+      ( "late lemma witness constrains the result",
+        bound_witness "1i" "2i" "(ret i< #w)" `Wrong );
+      ( "explicit unfold supplies a witness through an alias",
+        check_call
+          {|
+pure nounfold pred P(a : Int) : (#n v== a);
+spec answer() [[ P(1i) ]] [[ (#w v== #x) * (ret i< #x) ]] normal
+proc answer() { unfold P(1i) [bind: (#w := #n)]; ret := 0i; return };
+|}
+          `Valid );
       ( "intermediate witness keeps a lemma binding",
         bound_witness "-0.0" "0.0" "(ret == #x) * (#x v== #w)" `Valid );
       ( "intermediate witness keeps a reversed lemma binding",

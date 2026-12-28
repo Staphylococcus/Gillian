@@ -23,10 +23,11 @@ EXPECTED = {
 }
 
 
-def verify(root, status, *args):
-    result = subprocess.run([BINARY, "verify", FIXTURE, "-a", *args], cwd=root,
+def verify(root, status, *args, fixture=FIXTURE):
+    result = subprocess.run([BINARY, "verify", fixture, "-a", *args], cwd=root,
                             capture_output=True, timeout=30)
     assert result.returncode == status, (args, result.stdout, result.stderr)
+    return result
 
 
 def rejected(path, expected):
@@ -82,8 +83,54 @@ def selections(root):
     read_report(path, {key for key in EXPECTED if key[1] in {"Identity", "independent"}})
 
 
+def late_bindings(root):
+    fixture = root / "late.gil"
+    answer = ("procedure", "answer", 0)
+    caller = ("procedure", "caller", 0)
+    independent = ("procedure", "independent", 0)
+    pick = ("lemma", "Pick", 0)
+    bound = "apply Pick() [bind: #w]; ret := 0i; return"
+    failed = "apply Pick() [bind: #w]; ret := 2i; return"
+    missing = "ret := 0i; return"
+    # A missing binding must neither inherit a sibling's plan nor hide its failure.
+    cases = [(bound, bound, "proved"), (bound, missing, "unknown"),
+             (missing, bound, "unknown"), (failed, missing, "unproved"),
+             (missing, failed, "unproved")]
+    for i, (left, right, verdict) in enumerate(cases):
+        fixture.write_text(f"""
+lemma Pick() [[ emp ]] [[ (#neg v== 1i) ]] [existentials: #neg] [* *]
+spec answer(n) [[ (n == #n) * types(#n : Int) ]]
+[[ types(ret : Int, #w : Int) * (ret i< #w) ]] normal
+proc answer(n) {{
+  goto [n i> 0i] left right;
+left: {left};
+right: {right}
+}};
+spec caller() [[ emp ]] [[ (ret == 0i) ]] normal
+proc caller() {{ x := "answer"(0i); ret := 0i; return }};
+spec independent() [[ emp ]] [[ (ret == 0i) ]] normal
+proc independent() {{ ret := 0i; return }};
+""")
+        path = root / f"late-{i}.json"
+        verify(root, 0 if verdict == "proved" else 124, "--total",
+               "--proof-report", path, fixture=fixture)
+        results = read_report(path, {pick, answer, caller, independent})
+        assert results[pick]["verdict"] == results[independent]["verdict"] == "proved"
+        assert results[answer]["verdict"] == verdict
+        assert results[caller]["verdict"] == ("proved" if verdict == "proved" else "unknown")
+        if verdict == "unproved":
+            assert results[answer]["diagnostic"]["msg"] == "Couldn't satisfy postcondition"
+
+    ordinary = verify(root, 1, fixture=fixture)
+    assert b"Failed to create matching plan" in ordinary.stdout + ordinary.stderr
+
+
 def invalid(root):
     path = root / "invalid.json"
+    malformed = root / "malformed.gil"
+    malformed.write_text("proc answer() { ret := ; return };")
+    verify(root, 2, "--total", "--proof-report", path, fixture=malformed)
+    assert not path.exists()
     verify(root, 124, "--proof-report", path)
     verify(root, 124, "--total", "--proof-witness=#n")
     verify(root, 124, "--total", "--incremental", "--proof-report", path)
@@ -149,6 +196,7 @@ proc extra{i}(n) {{ ret := n; return }};
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     selections(root)
+    late_bindings(root)
     invalid(root)
     bad_documents(root)
     interrupt(root)
