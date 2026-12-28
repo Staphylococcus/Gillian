@@ -1,0 +1,22 @@
+pure pred Choice(n : Int) : (n == 0i), (n == 1i);
+
+lemma Identity(n)
+[[ types(#n : Int) ]] [[ (#n == #n) ]] [* *]
+
+spec independent(n)
+[[ (n == #n) * Choice(#n) * (#n == 0i) ]] [[ (ret == 0i) ]] normal;
+[[ (n == #n) * Choice(#n) ]] [[ (ret == #n) ]] normal
+proc independent(n) { ret := n; return };
+
+spec helper(n)
+[[ (n == #n) * types(#n : Int) ]] [[ (ret == #n) ]] normal;
+[[ (n == #n) * types(#n : Int) ]] [[ (ret i< 10i) ]] normal
+proc helper(n) { ret := n; return };
+
+spec caller()
+[[ emp ]] [[ (ret i< 10i) ]] normal
+proc caller() { ret := "helper"(11i); return };
+
+spec impossible()
+[[ (0i == 1i) ]] [[ (ret == 1i) ]] normal
+proc impossible() { ret := 0i; return };

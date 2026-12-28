@@ -9,6 +9,7 @@ let test_suites : unit Alcotest.test list =
     ("Closed entry", Closed_entry.tests);
     ("Total cases", Total_case_tests.tests);
     ("Total witnesses", Total_witness_tests.tests);
+    ("Total report", Total_report_tests.tests);
     ("Strings", Strings.tests);
     ("UTF-16 bridge", Utf16_bridge.tests);
     ("UTF-16 values", Utf16_values.tests);

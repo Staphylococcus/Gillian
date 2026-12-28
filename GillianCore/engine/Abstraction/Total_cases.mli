@@ -47,6 +47,10 @@ val create : ('a, int) Prog.t -> t
 val with_input_names : t option -> (unit -> 'a) -> 'a
 val slots : t -> slot list
 
+(** Observe original slots after the group resolves its induction hypotheses.
+    The returned inventory shares the same slots. *)
+val observe : t -> (slot -> unit) -> t
+
 (** Resolve an original case across all its expansions. An [Unproved] value
     carries the actual failed check's diagnostic and optional model. *)
 val verdict : slot -> verdict

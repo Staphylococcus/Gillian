@@ -43,7 +43,13 @@ type expansion = { slot : slot; mutable generated : check array }
 let expansion slot = { slot; generated = [||] }
 
 type target = { original : slot array; mutable expanded : expansion array }
-type t = { targets : (kind * string, target) Hashtbl.t; reserved : SS.t }
+type t = {
+  targets : (kind * string, target) Hashtbl.t;
+  reserved : SS.t;
+  on_result : (slot -> unit) option;
+}
+
+let observe t on_result = { t with on_result = Some on_result }
 
 let with_input_names cases f =
   match cases with
@@ -121,7 +127,7 @@ let create prog : t =
                Option.is_none lemma.lemma_proof ))
            lemma.lemma_specs))
     lemmas;
-  { targets; reserved = Prog.internal_lvars prog }
+  { targets; reserved = Prog.internal_lvars prog; on_result = None }
 
 let slots (t : t) =
   Hashtbl.fold
@@ -220,6 +226,11 @@ let finish_group (t : t) kind name result =
                check.outcomes <- Incomplete reason :: check.outcomes)
            slot.checks)
        (Hashtbl.find t.targets (kind, name)).original);
+  (* A failed induction hypothesis can still change individual verdicts until
+     the whole group has finished. *)
+  Option.iter
+    (fun emit -> Array.iter emit (Hashtbl.find t.targets (kind, name)).original)
+    t.on_result;
   result
 
 (* Assign ownership as the expander emits each group, including zero outputs.
