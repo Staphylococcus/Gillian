@@ -593,11 +593,12 @@ let unfold_spec
         (fun (post, _) -> Simplifications.admissible_assertion post)
         posts
     in
-    (* No surviving alternative means false. Preserve that obligation for the
-       verifier instead of turning a contradictory postcondition into a crash. *)
+    (* Preserve a missing source postcondition for testify_spec to diagnose.
+       Only a nonempty disjunction can lose its last alternative here. *)
     let posts =
-      if posts = [] then [ ([ Asrt.Pure Expr.false_ ], spec.spec_location) ]
-      else posts
+      match (sspec.ss_posts, posts) with
+      | _ :: _, [] -> [ ([ Asrt.Pure Expr.false_ ], spec.spec_location) ]
+      | _ -> posts
     in
     List.map
       (fun pre -> Spec.{ sspec with ss_pre = pre; ss_posts = posts })

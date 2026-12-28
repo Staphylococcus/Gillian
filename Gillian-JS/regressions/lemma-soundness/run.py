@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent
 COMMAND = shlex.split(os.environ.get("GILLIAN_JS", "gillian-js"))
 SUCCESS = (0, "All specs succeeded")
 FALSE_POST = (1, "Couldn't satisfy postcondition")
+MISSING_POST = (1, "Specification without post-condition for function answer")
 CYCLE = (124, "Unsupported recursive lemma proof dependency")
 ENTRY = (1, "entry variant is not a natural integer")
 DESCENT = (1, "variant is not a strictly smaller natural integer")
@@ -23,6 +24,14 @@ CASES = [
     ("invalid-lemma.jsil", ["--jsil"], FALSE_POST),
     ("false-post-lemma.jsil", ["--jsil"], FALSE_POST),
     ("false-post-substitution.jsil", ["--jsil"], FALSE_POST),
+    ("missing-post.gil", ["-a"], MISSING_POST),
+    ("missing-post.gil", ["-a", "--no-unfold"], MISSING_POST),
+    ("bound-post.gil", ["-a", "--lemma=Incompatible"], FALSE_POST),
+    ("bound-post.gil", ["-a", "--lemma=Compatible"], SUCCESS),
+    ("empty-post.gil", ["-a"], SUCCESS),
+    ("unreachable-post.gil", ["-a"], (0, "Vanished")),
+    ("wand-post.gil", ["-a", "--lemma=PossibleWand"], SUCCESS),
+    ("wand-post.gil", ["-a", "--lemma=ImpossibleWand"], (1, "Assertion failed: false")),
     ("circular-lemma.jsil", ["--jsil"], ENTRY),
     ("self-no-variant.jsil", ["--jsil"], CYCLE),
     ("mutual.jsil", ["--jsil"], CYCLE),

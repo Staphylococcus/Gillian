@@ -593,9 +593,11 @@ struct
         List.iter
           (fun (sspec : Spec.st) ->
             if sspec.ss_posts = [] then
-              failwith
-                ("Specification without post-condition for function "
-               ^ spec.spec_name))
+              raise
+                (Gillian_result.Exc.analysis_failure ~is_preprocessing:true
+                   ~in_target:spec.spec_name ?loc:spec.spec_location
+                   ("Specification without post-condition for function "
+                  ^ spec.spec_name)))
           spec.spec_sspecs
       in
       L.verbose (fun m ->
