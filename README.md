@@ -71,6 +71,9 @@ variables and restore their bindings. Numeric equality (`==`) allows
 opposite signed zeros and rejects NaN even when comparing it to itself.
 When both equalities can bind a witness, the matcher tries the exact
 binding first and checks the numeric constraint against that value.
+If a proof command already supplied a witness, the matcher checks the
+postcondition against that value. For example, a witness of `-0.0`
+matches a return value of `+0.0` under `==` and fails under `v==`.
 
 The normalizer distinguishes an unsatisfiable state from a feasible state
 that disappears during memory substitution. An empty expansion, failed

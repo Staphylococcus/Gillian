@@ -1991,6 +1991,19 @@ module Make (State : SState.S) :
               raise (Failure "Match assertion: And: should have been reduced")
           (* Other pure assertions *)
           | Pure f -> (
+              (* A proof command may have bound a logical variable since we
+                 built the plan. Keep that binding and check f below. Relearning
+                 it would add an exact equality even for numeric ==, which
+                 accepts opposite signed zeros. *)
+              let outs =
+                if !Config.Verification.total then
+                  List.filter
+                    (function
+                      | (Expr.LVar _ as u), _ -> not (SVal.SESubst.mem subst u)
+                      | _ -> true)
+                    outs
+                else outs
+              in
               let discharges =
                 List.fold_left
                   (fun discharges (u, out) ->

@@ -1337,10 +1337,47 @@ proc answer() { ret := "helper"() %s; return };
         call)
     expected
 
+let bound_witness value ret post expected () =
+  with_total ~lemmas:[ "Pick" ] [ "answer" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         (Fmt.str
+            {|
+lemma Pick() [[ emp ]] [[ (#neg v== %s) ]] [existentials: #neg] [* *]
+spec answer() [[ emp ]] [[ (%s) ]] normal
+proc answer() { apply Pick() [bind: #w]; ret := %s; return };
+|}
+            value post ret))
+  in
+  match (expected, List.map Cases.verdict slots, result) with
+  | `Valid, [ Proved; Proved ], Ok () -> ()
+  | `Wrong, [ Unproved failure; Proved ], Error (AnalysisFailures _) ->
+      Alcotest.(check string)
+        "caller postcondition" "Couldn't satisfy postcondition"
+        failure.diagnostic.msg
+  | _, _, Error error -> Alcotest.failf "%a" Gillian_result.Error.pp error
+  | _, _, Ok () ->
+      Alcotest.fail "accepted a false comparison with a lemma witness"
+
 let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ( "numeric comparison keeps a lemma witness",
+        bound_witness "-0.0" "0.0" "ret == #w" `Valid );
+      ( "numeric comparison with the witness on the left",
+        bound_witness "-0.0" "0.0" "#w == ret" `Valid );
+      ( "numeric comparison with a positive zero witness",
+        bound_witness "0.0" "-0.0" "ret == #w" `Valid );
+      ( "exact comparison distinguishes the two zeros",
+        bound_witness "-0.0" "0.0" "ret v== #w" `Wrong );
+      ( "numeric comparison still checks the witness",
+        bound_witness "-0.0" "1.0" "ret == #w" `Wrong );
+      ( "numeric comparison rejects a NaN witness",
+        bound_witness "nan" "nan" "ret == #w" `Wrong );
+      ( "exact comparison accepts a NaN witness",
+        bound_witness "nan" "nan" "ret v== #w" `Valid );
       ( "label keeps a post-only witness local during verification",
         check_call
           {|
