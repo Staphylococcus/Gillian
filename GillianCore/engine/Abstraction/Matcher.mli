@@ -151,6 +151,7 @@ module type S = sig
     (t, err_t) Res_list.t
 
   val match_ :
+    ?on_model:(Smt.model -> unit) ->
     ?in_matching:bool ->
     t ->
     SVal.SESubst.t ->

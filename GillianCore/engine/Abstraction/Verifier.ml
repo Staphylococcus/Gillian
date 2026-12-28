@@ -34,6 +34,7 @@ module type S = sig
   val reset : unit -> unit
 
   val verify_prog :
+    ?cases:Total_cases.t ->
     init_data:SPState.init_data ->
     prog_t ->
     bool ->
@@ -136,6 +137,7 @@ struct
     SAInterpreter.reset_call_graph ()
 
   let testify
+      ?cases
       ?preparation_origin
       ?verifier_scope
       ?(final_locals = [])
@@ -154,6 +156,7 @@ struct
       (to_verify : bool) :
       (t option * (Asrt.t located * Asrt.t located list
         * Spec.verifier_scope_binding option) option) list =
+    let kind = if Option.is_none flag then Total_cases.Lemma else Procedure in
     let test_of_normalised_state id' (ss_pre, subst) =
       (* Freeze the entry measure using the same normalization as the
          precondition, before clearing the lemma's parameter store. *)
@@ -419,7 +422,8 @@ struct
         Normaliser.normalise_assertion ~init_data ~pred_defs:preds
           ~pvars:(SS.of_list params) (fst pre)
       with
-      | Error _ when !Config.Verification.total ->
+      | Error reason when !Config.Verification.total ->
+          Total_cases.preparation_error cases kind name id reason;
           Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0) "error";
           Totality.unsupported
             (name
@@ -429,15 +433,15 @@ struct
           Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0) "error";
           [ (None, None) ]
       | Ok [] when !Config.Verification.total ->
+          Total_cases.preparation_error cases kind name id "No normalized states";
           Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0) "empty";
           Totality.unsupported (name ^ " has no normalized precondition cases.")
       | Ok normalised_assertions ->
           Preparation_provenance.normalised preparation_origin ~to_verify
             (fun () -> List.length normalised_assertions) "ok";
-          let result =
-            List.mapi test_of_normalised_state normalised_assertions
-          in
-          result
+          if to_verify then
+            Total_cases.prepare cases kind name id (List.length normalised_assertions);
+          List.mapi test_of_normalised_state normalised_assertions
     with Failure msg ->
       let msg =
         Fmt.str "Preprocessing %s failed during normalisation\n%s" name msg
@@ -449,6 +453,7 @@ struct
       raise exc
 
   let testify_sspec
+      ?cases
       ~init_data
       (spec_name : string)
       (preds : MP.preds_tbl_t)
@@ -464,7 +469,7 @@ struct
       else None) !Config.Verification.proof_final_locals in
     check_final_locals sspec final_locals;
     let+ stest, sspec' =
-      testify
+      testify ?cases
         ?preparation_origin:(Preparation_provenance.origin "procedure" name sspec)
         ?verifier_scope:sspec.ss_verifier_scope
         ~final_locals
@@ -484,6 +489,7 @@ struct
     (stest, sspec')
 
   let testify_spec
+      ?cases
       ~init_data
       (spec_name : string)
       (preds : MP.preds_tbl_t)
@@ -523,7 +529,7 @@ struct
         List.fold_left
           (fun (id, tests, sspecs) sspec ->
             let tests_and_specs =
-              testify_sspec ~init_data spec_name preds pred_ins spec.spec_name
+              testify_sspec ?cases ~init_data spec_name preds pred_ins spec.spec_name
                 (Spec.input_params spec) id sspec
             in
             let new_tests, new_specs =
@@ -550,6 +556,7 @@ struct
       (tests, new_spec)
 
   let testify_lemma
+      ?cases
       ?entry_rank
       ~init_data
       (preds : MP.preds_tbl_t)
@@ -562,15 +569,17 @@ struct
       Totality.unsupported
         (lemma.lemma_name ^ " requires a nonempty checked lemma proof.");
     let tests_and_specs =
-      List.concat_map
-        (fun (Lemma.{ lemma_hyp; lemma_concs; lemma_spec_variant = _ } as spec) ->
+      List.mapi
+        (fun index (Lemma.{ lemma_hyp; lemma_concs; lemma_spec_variant = _ } as spec) ->
           let to_verify = Option.is_some lemma.lemma_proof in
-          testify
+          testify ?cases
             ?preparation_origin:(Preparation_provenance.origin "lemma" lemma.lemma_name spec)
             ?entry_rank ~init_data lemma.lemma_name preds pred_ins
-            lemma.lemma_name lemma.lemma_params 0 lemma_hyp lemma_concs None
+            lemma.lemma_name lemma.lemma_params
+            (if !Config.Verification.total then index else 0) lemma_hyp lemma_concs None
             None to_verify)
         lemma.lemma_specs
+      |> List.concat
     in
     let tests, specs =
       List.fold_left
@@ -605,7 +614,7 @@ struct
     in
     (tests, { lemma with lemma_specs = specs })
 
-  let analyse_result (subst : SSubst.t) (test : t) (state : SPState.t) :
+  let analyse_result ?on_model (subst : SSubst.t) (test : t) (state : SPState.t) :
       bool option =
     (* TODO: ASSUMING SIMPLIFICATION DOES NOT BRANCH HERE *)
     let _, states = SPState.simplify state in
@@ -629,7 +638,7 @@ struct
               test.name MP.pp test.post_mp);
 
         match
-          SPState.matches state subst test.post_mp (Postcondition test.name)
+          SPState.matches ?on_model state subst test.post_mp (Postcondition test.name)
         with
         | None ->
             let () =
@@ -659,7 +668,7 @@ struct
     let subst = SSubst.init (subst_lst @ params_subst_lst) in
     subst
 
-  let analyse_final_state test final_state :
+  let analyse_final_state check test final_state :
       (unit, Gillian_result.Error.analysis_failure) result =
     (* Never seed an absent final-store PVar or let this check vanish in the
        ordinary simplification/matching None path. Defined undefined is present. *)
@@ -673,11 +682,16 @@ struct
         VerificationResults.set_result global_results test.name test.id false;
         L.normal (fun m -> m "VERIFICATION FAILURE: %s" msg);
         Fmt.pr "f @?";
-        Error (Gillian_result.Error.make_analysis_failure ?loc:test.post_loc msg)
+        let diagnostic = Gillian_result.Error.make_analysis_failure ?loc:test.post_loc msg in
+        Total_cases.record check (Failed { diagnostic; model = None });
+        Error diagnostic
     | Ok () ->
     let subst = make_post_subst test final_state in
-    match analyse_result subst test final_state with
+    let model = ref None in
+    let on_model = Option.map (fun _ m -> model := Some m) check in
+    match analyse_result ?on_model subst test final_state with
     | None ->
+        Total_cases.record check Vanished;
         let () =
           L.normal (fun m ->
               m "(VACUOUS) VERIFICATION SUCCESS: Spec %s %a vanished\n"
@@ -688,6 +702,7 @@ struct
         let () = Fmt.pr "v @?" in
         Ok ()
     | Some true ->
+        Total_cases.record check Passed;
         let () =
           L.normal (fun m ->
               m "VERIFICATION SUCCESS: Spec %s %a terminated successfully\n"
@@ -709,6 +724,7 @@ struct
         let e =
           Gillian_result.Error.make_analysis_failure ?loc:test.post_loc msg
         in
+        Total_cases.record check (Failed { diagnostic = e; model = !model });
         Error e
 
   (* Passive early diagnostics: bounded formatting, no error-state dump and
@@ -770,7 +786,7 @@ struct
             !execution_failure_diagnostic_count
             (List.length errors) truncated (Buffer.contents buffer)))
 
-  let analyse_proc_result test flag ?parent_id result : unit Gillian_result.t =
+  let analyse_proc_result ?check test flag ?parent_id result : unit Gillian_result.t =
     match (result : SAInterpreter.result_t) with
     | Exec_res.RFail { proc; proc_idx; error_state; errors; loc } ->
         log_execution_failure test.name test.id proc proc_idx loc errors error_state;
@@ -794,6 +810,8 @@ struct
              let msg = Fmt.str "%a" SAInterpreter.Logging.pp_err e in
              Gillian_result.Error.make_analysis_failure ?loc msg
         in
+        List.iter (fun diagnostic ->
+          Total_cases.record check (Failed { diagnostic; model = None })) errors;
         Error (Gillian_result.Error.AnalysisFailures errors)
     | Exec_res.RSucc { flag = fl; final_state; last_report; loc; _ } -> (
         if Some fl <> test.flag then (
@@ -806,8 +824,9 @@ struct
                 (Fmt.Dump.pair Fmt.int Fmt.int)
                 test.id msg);
           Fmt.pr "f @?";
-          let e = Gillian_result.Error.make_analysis_failures ?loc msg in
-          Error e)
+          let diagnostic = Gillian_result.Error.make_analysis_failure ?loc msg in
+          Total_cases.record check (Failed { diagnostic; model = None });
+          Error (Gillian_result.Error.AnalysisFailures [ diagnostic ]))
         else
           let parent_id =
             match parent_id with
@@ -828,11 +847,11 @@ struct
                    || List.mem x test.params then Some v
                 else None)
           in
-          match analyse_final_state test final_state with
+          match analyse_final_state check test final_state with
           | Ok () -> Ok ()
           | Error e -> Error (Gillian_result.Error.AnalysisFailures [ e ]))
 
-  let analyse_proc_results
+  let analyse_proc_results check
       (test : t)
       (flag : Flag.t)
       (rets : SAInterpreter.result_t list) : unit Gillian_result.t =
@@ -846,14 +865,14 @@ struct
       let result =
         List.fold_left
           (fun acc ret ->
-            let res = analyse_proc_result test flag ret in
+            let res = analyse_proc_result ?check test flag ret in
             Gillian_result.merge acc res)
           (Ok ()) rets
       in
       print_success_or_failure (Result.is_ok result);
       result
 
-  let analyse_lemma_results (test : t) (rets : SPState.t list) :
+  let analyse_lemma_results check (test : t) (rets : SPState.t list) :
       unit Gillian_result.t =
     if rets = [] && !Config.Verification.total then
       Gillian_result.operation_error
@@ -867,7 +886,7 @@ struct
         |> List.filter_map @@ fun final_state ->
            let empty_store = SStore.init [] in
            let final_state = SPState.set_store final_state empty_store in
-           match analyse_final_state test final_state with
+           match analyse_final_state check test final_state with
            | Ok () -> None
            | Error e -> Some e
       in
@@ -891,7 +910,7 @@ struct
         { prog with coverage = Hashtbl.create 1 }
     | None -> raise (Failure "Debugging lemmas unsupported!")
 
-  let verify (prog : annot MP.prog) (test : t) : unit Gillian_result.t =
+  let verify check (prog : annot MP.prog) (test : t) : unit Gillian_result.t =
     (* Keep memo entries through evaluation and all procedure/lemma POST work.
        Completed cases, rejected POSTs and exceptions share this boundary;
        result/dependency tables and every persistent identity remain untouched. *)
@@ -949,7 +968,7 @@ struct
         L.verbose (fun m ->
             m "Verification: Concluded evaluation: %d obtained results.%a@\n"
               (List.length rets) SAInterpreter.Logging.pp_result rets);
-        analyse_proc_results test flag rets
+        analyse_proc_results check test flag rets
     | None -> (
         let lemma = Prog.get_lemma_exn prog.prog test.name in
         match lemma.lemma_proof with
@@ -1010,7 +1029,7 @@ struct
               else errors
             in
             match errors with
-            | [] -> analyse_lemma_results test successes
+            | [] -> analyse_lemma_results check test successes
             | _ ->
                 let errors =
                   errors
@@ -1105,6 +1124,7 @@ struct
       prev_results
 
   let get_tests_to_verify
+      ?cases
       ~init_data
       (prog : prog_t)
       (pnames_to_verify : SS.t)
@@ -1144,7 +1164,7 @@ struct
           List.concat_map
             (fun (spec : Spec.t) ->
               let tests, new_spec =
-                testify_spec ~init_data spec.spec_name preds pred_ins spec
+                testify_spec ?cases ~init_data spec.spec_name preds pred_ins spec
               in
               let proc = Prog.get_proc_exn prog spec.spec_name in
               Hashtbl.replace prog.procs proc.proc_name
@@ -1180,7 +1200,7 @@ struct
                 else None
               in
               let tests, new_lemma =
-                testify_lemma ?entry_rank ~init_data preds pred_ins lemma
+                testify_lemma ?cases ?entry_rank ~init_data preds pred_ins lemma
               in
               Hashtbl.replace prog.lemmas lemma.lemma_name new_lemma;
               tests)
@@ -1254,6 +1274,7 @@ struct
              specification."
 
   let verify_procs_in_scope
+      ?cases
       ~(init_data : SPState.init_data)
       ?(prev_results : VerificationResults.t option)
       (prog : prog_t)
@@ -1285,7 +1306,7 @@ struct
       else None
     in
     let prog', tests', tests =
-      get_tests_to_verify ~init_data prog pnames_to_verify lnames_to_verify
+      get_tests_to_verify ?cases ~init_data prog pnames_to_verify lnames_to_verify
     in
     List.iter (fun (name,_,_) ->
       if not (List.exists (fun test -> test.name = name && test.final_locals <> []) tests) then
@@ -1319,6 +1340,20 @@ struct
                 cases)
               names
       in
+      let run_test prog test =
+        let kind =
+          if Option.is_none test.flag then Total_cases.Lemma else Procedure
+        in
+        let check = Total_cases.find cases kind test.name test.id in
+        Total_cases.run check @@ fun () ->
+        if SS.mem test.name !Config.Verification.closed_initializers then
+          Config.Verification.with_closed_initializer @@ fun () ->
+          Config.Verification.with_fresh_closed_entry_heap_phase @@ fun () ->
+          verify check
+            { prog with MP.proved_total_procs = SS.empty; proved_lemmas = SS.empty }
+            test
+        else verify check prog test
+      in
       let rec aux prog groups acc =
         match groups with
         | [] -> acc
@@ -1328,12 +1363,7 @@ struct
               List.fold_left
                 (fun acc test ->
                   if Gillian_result.should_continue acc then
-                    Gillian_result.merge acc
-                      (if SS.mem test.name !Config.Verification.closed_initializers then
-                         Config.Verification.with_closed_initializer (fun () ->
-                           Config.Verification.with_fresh_closed_entry_heap_phase
-                             (fun () -> verify { prog with MP.proved_total_procs = SS.empty; proved_lemmas = SS.empty } test))
-                       else verify prog test)
+                    Gillian_result.merge acc (run_test prog test)
                   else acc)
                 (Ok ()) group
             in
@@ -1377,13 +1407,14 @@ struct
     result
 
   let verify_procs
+      ?cases
       ~init_data
       ?prev_results
       prog
       pnames_to_verify
       lnames_to_verify =
     Config.Verification.with_fresh_closed_entry_heap_phase (fun () ->
-        verify_procs_in_scope ~init_data ?prev_results prog pnames_to_verify
+        verify_procs_in_scope ?cases ~init_data ?prev_results prog pnames_to_verify
           lnames_to_verify)
 
   let select_procs_and_lemmas ~procs_to_verify ~lemmas_to_verify =
@@ -1422,6 +1453,7 @@ struct
       global_results
 
   let verify_prog
+      ?cases
       ~(init_data : SPState.init_data)
       (prog : prog_t)
       (incremental : bool)
@@ -1490,14 +1522,8 @@ struct
       let cur_source_files =
         Option.value ~default:(SourceFiles.make ()) source_files
       in
-      let procs_to_verify = SS.of_list (Prog.get_noninternal_proc_names prog) in
-      let lemmas_to_verify =
-        SS.of_list (Prog.get_noninternal_lemma_names prog)
-      in
-      let procs_to_verify, lemmas_to_verify =
-        select_procs_and_lemmas ~procs_to_verify ~lemmas_to_verify
-      in
-      let r = verify_procs ~init_data prog procs_to_verify lemmas_to_verify in
+      let procs_to_verify, lemmas_to_verify = Total_cases.select prog in
+      let r = verify_procs ?cases ~init_data prog procs_to_verify lemmas_to_verify in
       let call_graph = SAInterpreter.call_graph in
       let () =
         if not !Config.Verification.closed_entry then

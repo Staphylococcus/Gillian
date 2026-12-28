@@ -560,6 +560,7 @@ let unfold_preds (preds : (string, Pred.t) Hashtbl.t) :
   (copy_preds, recursion_info)
 
 let unfold_spec
+    ?cases
     ?(emit_provenance = true)
     (preds : (string, Pred.t) Hashtbl.t)
     (rec_info : (string, bool) Hashtbl.t)
@@ -603,14 +604,14 @@ let unfold_spec
       pres
   in
   let spec_sspecs =
-    if not emit_provenance ||
-       not (Preparation_provenance.captures "procedure" spec.spec_name) then
-      List.concat_map aux spec.spec_sspecs
-    else
-      List.concat (List.mapi (fun ordinal (sspec : Spec.st) ->
+    let cases = if emit_provenance then cases else None in
+    Total_cases.expand cases Procedure spec.spec_name
+      (fun ordinal (sspec : Spec.st) ->
         let outputs = aux sspec in
-        Preparation_provenance.spec_group spec.spec_name ordinal sspec.ss_pre outputs;
-        outputs) spec.spec_sspecs)
+        if emit_provenance && Preparation_provenance.captures "procedure" spec.spec_name then
+          Preparation_provenance.spec_group spec.spec_name ordinal sspec.ss_pre outputs;
+        outputs)
+      spec.spec_sspecs
   in
   match spec_sspecs with
   | [] -> Fmt.failwith "unfolding in spec at preprocessing led to no spec!"
@@ -619,6 +620,7 @@ let unfold_spec
       { spec with spec_sspecs }
 
 let unfold_lemma
+    ?cases
     (preds : (string, Pred.t) Hashtbl.t)
     (rec_info : (string, bool) Hashtbl.t)
     (lemma : Lemma.t) : Lemma.t =
@@ -648,14 +650,14 @@ let unfold_lemma
   {
     lemma with
     lemma_specs =
-      if not (Preparation_provenance.captures "lemma" lemma.lemma_name) then
-        List.concat_map unfold_lemma_spec lemma.lemma_specs
-      else
-        List.concat (List.mapi (fun ordinal (spec : Lemma.spec) ->
+      Total_cases.expand cases Lemma lemma.lemma_name
+        (fun ordinal (spec : Lemma.spec) ->
           let outputs = unfold_lemma_spec spec in
-          Preparation_provenance.lemma_group lemma.lemma_name ordinal
-            spec.lemma_hyp outputs;
-          outputs) lemma.lemma_specs);
+          if Preparation_provenance.captures "lemma" lemma.lemma_name then
+            Preparation_provenance.lemma_group lemma.lemma_name ordinal
+              spec.lemma_hyp outputs;
+          outputs)
+        lemma.lemma_specs;
   }
 
 let unfold_bispec
@@ -744,12 +746,13 @@ let unfold_cmd
   | _ -> cmd
 
 let unfold_proc
+    ?cases
     (preds : (string, Pred.t) Hashtbl.t)
     (rec_info : (string, bool) Hashtbl.t)
     (proc : ('a, int) Proc.t) : ('a, int) Proc.t =
   Logging.normal (fun f ->
       f "UNFOLD_PROC ! %a" (Proc.pp_indexed ~pp_annot:Fmt.nop) proc);
-  let new_spec = Option.map (unfold_spec preds rec_info) proc.proc_spec in
+  let new_spec = Option.map (unfold_spec ?cases preds rec_info) proc.proc_spec in
   let new_body =
     Array.map
       (fun (annot, lab, cmd) -> (annot, lab, unfold_cmd preds rec_info cmd))
@@ -842,6 +845,7 @@ let explicit_param_types
   (copy_procs, copy_preds, copy_lemmas)
 
 let unfold_procs
+    ?cases
     (preds : (string, Pred.t) Hashtbl.t)
     (rec_info : (string, bool) Hashtbl.t)
     (procs : (string, ('a, int) Proc.t) Hashtbl.t) :
@@ -850,13 +854,14 @@ let unfold_procs
 
   Hashtbl.iter
     (fun name (proc : ('a, int) Proc.t) ->
-      let proc' = unfold_proc preds rec_info proc in
+      let proc' = unfold_proc ?cases preds rec_info proc in
       Hashtbl.replace copy_procs name proc')
     procs;
 
   copy_procs
 
 let unfold_specs
+    ?cases
     ~emit_provenance
     (preds : (string, Pred.t) Hashtbl.t)
     (rec_info : (string, bool) Hashtbl.t)
@@ -865,13 +870,14 @@ let unfold_specs
 
   Hashtbl.iter
     (fun name (spec : Spec.t) ->
-      let spec' = unfold_spec ~emit_provenance:(emit_provenance spec.spec_name) preds rec_info spec in
+      let spec' = unfold_spec ?cases ~emit_provenance:(emit_provenance spec.spec_name) preds rec_info spec in
       Hashtbl.replace copy_specs name spec')
     specs;
 
   copy_specs
 
 let unfold_lemmas
+    ?cases
     (preds : (string, Pred.t) Hashtbl.t)
     (rec_info : (string, bool) Hashtbl.t)
     (lemmas : (string, Lemma.t) Hashtbl.t) : (string, Lemma.t) Hashtbl.t =
@@ -879,7 +885,7 @@ let unfold_lemmas
 
   Hashtbl.iter
     (fun name (lemma : Lemma.t) ->
-      let lemma' = unfold_lemma preds rec_info lemma in
+      let lemma' = unfold_lemma ?cases preds rec_info lemma in
       Hashtbl.replace copy_lemmas name lemma')
     lemmas;
 
@@ -960,7 +966,7 @@ let add_closing_tokens preds =
       Hashtbl.replace preds pred_name close_token)
     guarded_predicates
 
-let preprocess (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
+let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
   Preparation_provenance.with_preprocess prog @@ fun () ->
   L.Phase.with_normal ~title:"Logic preprocessing" @@ fun () ->
   Prog_env.using_prog prog @@ fun () ->
@@ -1080,9 +1086,9 @@ let preprocess (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
     | false -> (preds', procs', prog.bi_specs, lemmas', onlyspecs)
     | true ->
         let preds'', rec_info = unfold_preds preds' in
-        let procs'' = unfold_procs preds'' rec_info procs' in
+        let procs'' = unfold_procs ?cases preds'' rec_info procs' in
         let bi_specs = unfold_bispecs preds'' rec_info prog.bi_specs in
-        let lemmas'' = unfold_lemmas preds'' rec_info lemmas' in
+        let lemmas'' = unfold_lemmas ?cases preds'' rec_info lemmas' in
         (* Total verification uses an attached body contract even when invalid
            or unchecked; never emit a second parent for its shadowed axiom.
            Unfold the axiom normally so passive capture cannot alter semantics. *)
@@ -1092,7 +1098,7 @@ let preprocess (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
           | Some proc -> Option.is_none proc.Proc.proc_spec
           | None -> true
         in
-        let onlyspecs' = unfold_specs ~emit_provenance preds'' rec_info onlyspecs in
+        let onlyspecs' = unfold_specs ?cases ~emit_provenance preds'' rec_info onlyspecs in
         (* create_partial_matches procs'';  *)
         (preds'', procs'', bi_specs, lemmas'', onlyspecs')
   in

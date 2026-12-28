@@ -263,6 +263,7 @@ module type S = sig
     (t, err_t) Res_list.t
 
   val match_ :
+    ?on_model:(Smt.model -> unit) ->
     ?in_matching:bool ->
     t ->
     SVal.SESubst.t ->
@@ -1821,6 +1822,7 @@ module Make (State : SState.S) :
             MP.pp_step step)
 
   and match_assertion'
+      ?on_rejection
       ?(no_auto_fold = false)
       (astate : t)
       (subst : SVal.SESubst.t)
@@ -2058,7 +2060,14 @@ module Make (State : SState.S) :
                     Reduction.reduce_lexpr ~matching:true discharges_pf
                   in
                   let to_asrt = Expr.Infix.( && ) pf discharges_pf in
-                  match cons_pure state to_asrt with
+                  let result, model =
+                    match on_rejection with
+                    | Some _ when not !Config.under_approximation ->
+                        let ok, model = State.assert_with_model state [ to_asrt ] in
+                        ((if ok then Success state else Abort to_asrt), model)
+                    | _ -> (cons_pure state to_asrt, None)
+                  in
+                  match result with
                   | Success new_state ->
                       Res_list.return
                         { state = new_state; preds; wands; pred_defs }
@@ -2066,6 +2075,7 @@ module Make (State : SState.S) :
                   | Abort _ ->
                       let vs = State.unfolding_vals state [ pf ] in
                       let error = StateErr.EAsrt (vs, pf) in
+                      Option.iter (fun save -> Option.iter (save error) model) on_rejection;
                       Res_list.error_with error))
           | Types les -> (
               let corrections =
@@ -2119,8 +2129,8 @@ module Make (State : SState.S) :
       (step : MP.step) =
     match_assertion' ~no_auto_fold astate subst step |> fst
 
-  and match_assertion_safely ?(no_auto_fold = false) state subst step =
-    try match_assertion' ~no_auto_fold state subst step with
+  and match_assertion_safely ?on_rejection ?(no_auto_fold = false) state subst step =
+    try match_assertion' ?on_rejection ~no_auto_fold state subst step with
     | ( Gillian_result.Exc.Gillian_error _
       | Gillian_result.Exc.Gillian_internal_error _ ) as err
       when !Config.Verification.total -> raise err
@@ -2156,7 +2166,7 @@ module Make (State : SState.S) :
         in
         (res_list, None)
 
-  and match_mp' on_failure (s_states : search_state') : internal_mp_u_res =
+  and match_mp' ((on_atom, on_rejection) as on_failure) (s_states : search_state') : internal_mp_u_res =
     let s_states, errs_so_far = s_states in
     L.verbose (fun m ->
         m "Match MP: There are %d states left to consider."
@@ -2219,7 +2229,7 @@ module Make (State : SState.S) :
             else List_res.return (astate, subst, posts)
         | ConsumeStep (step, rest_mp) -> (
             let res_list, assertion_id =
-              match_assertion_safely astate subst step
+              match_assertion_safely ?on_rejection astate subst step
             in
             let successes, errors = Res_list.split res_list in
             match (!Config.under_approximation, successes, errors) with
@@ -2229,7 +2239,7 @@ module Make (State : SState.S) :
                 match_mp' on_failure (rest_search_states, errs_so_far)
             | false, _, _ :: _ ->
                 (* Matching failed in OX. We try the next case *)
-                on_failure (fst step);
+                on_atom (fst step);
                 let report =
                   MatchResultReport.Failure
                     {
@@ -2291,6 +2301,7 @@ module Make (State : SState.S) :
     match_mp' on_failure s_states
 
   and match_
+      ?on_model
       ?(in_matching = false)
       (astate : t)
       (subst : SVal.SESubst.t)
@@ -2315,6 +2326,12 @@ module Make (State : SState.S) :
           atoms := atom :: !atoms
       | _ -> ()
     in
+    (* A speculative rejection may be recovered or replaced. Only the exact
+       surviving error can supply a model, never a structurally equal sibling. *)
+    let models = ref [] in
+    let on_rejection = Option.map (fun _ error model ->
+      models := (error, model) :: !models) on_model in
+    let on_failure = (on_failure, on_rejection) in
     let astate_i = copy_astate astate in
     let subst_i = SVal.SESubst.copy subst in
     let can_fix recovery_state errs =
@@ -2398,6 +2415,10 @@ module Make (State : SState.S) :
       (fun _ ->
         let ret = match_mp on_failure ([ (astate, subst, mp) ], []) in
         let results = handle_ret ~fuel:10 ~recovery_state:astate_i ret in
+        (match on_model, results with
+        | Some save, [ Error error ] ->
+            List.assq_opt error !models |> Option.iter save
+        | _ -> ());
         (match diagnostic with
         | Some (name, atoms) when List.exists Result.is_error results ->
             Postcondition_diagnostic.emit name (List.rev !atoms)

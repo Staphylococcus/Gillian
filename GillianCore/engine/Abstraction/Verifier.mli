@@ -30,6 +30,7 @@ module type S = sig
   val reset : unit -> unit
 
   val verify_prog :
+    ?cases:Total_cases.t ->
     init_data:SPState.init_data ->
     prog_t ->
     bool ->

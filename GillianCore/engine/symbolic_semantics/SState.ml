@@ -31,6 +31,7 @@ module type S = sig
   val clear_resource : t -> t
   val get_typ_env : t -> Type_env.t
   val get_pfs : t -> PFS.t
+  val assert_with_model : t -> Expr.t list -> bool * Smt.model option
   val sure_is_nonempty : t -> bool
   val consume_core_pred : string -> t -> vt list -> action_ret
   val produce_core_pred : string -> t -> vt list -> t list
@@ -396,6 +397,12 @@ module Make (SMemory : SMemory.S) :
 
   let assert_a ({ pfs; gamma; _ } : t) (ps : Expr.t list) : bool =
     FOSolver.check_entailment SS.empty pfs ps gamma
+
+  let assert_with_model { pfs; gamma; _ } ps =
+    let model = ref None in
+    let on_model m = model := Some m in
+    let ok = FOSolver.check_entailment ~on_model SS.empty pfs ps gamma in
+    (ok, !model)
 
   let equals ({ pfs; gamma; _ } : t) (le1 : vt) (le2 : vt) : bool =
     let result =
