@@ -2251,7 +2251,9 @@ module Make (State : SState.S) :
                 let bt = Printexc.get_raw_backtrace () in
                 (match match_mp' on_failure (rest_search_states, errs_so_far) with
                 | Ok (_ :: _) as success -> success
-                | _ -> Printexc.raise_with_backtrace exn bt)
+                | Ok [] | Error _
+                | exception Gillian_result.Exc.Gillian_error (AnalysisFailures _) ->
+                    Printexc.raise_with_backtrace exn bt)
             | res_list, assertion_id ->
             let successes, errors = Res_list.split res_list in
             match (!Config.under_approximation, successes, errors) with

@@ -143,10 +143,16 @@ proc sibling(n) {{
 left: assert (false); ret := 0.0; return;
 right: ret := 0.0; return
 }};
+spec guarded(xs) [[ (xs == #xs) * types(#xs : List) ]]
+[[ (ret == #x) * (0.0 == -0.0 - #x) *
+   ((#x v== -0.0) or (l-len(l-sub(#xs, 1i, 0i)) == 0i)) *
+   ((#x v== 0.0) or (l-len(l-sub(#xs, 2i, 0i)) == 0i)) ]] normal
+proc guarded(xs) {{ ret := 0.0; return }};
 """)
     success, exhausted, wrong = [("procedure", "answer", i) for i in range(3)]
     sibling = ("procedure", "sibling", 0)
-    expected = {success, exhausted, wrong, sibling}
+    guarded = ("procedure", "guarded", 0)
+    expected = {success, exhausted, wrong, sibling, guarded}
     path = root / "orders.json"
     verify(root, 124, "--total", "--proof-report", path, fixture=fixture)
     results = read_report(path, expected)
@@ -156,11 +162,15 @@ right: ret := 0.0; return
     assert results[wrong]["verdict"] == results[sibling]["verdict"] == "unproved"
     assert results[wrong]["diagnostic"]["msg"] == "Couldn't satisfy postcondition"
     assert results[sibling]["diagnostic"]["msg"].startswith("Pure assertion failed")
+    # Positive zero fails the first slice. The negative-zero retry fails the second.
+    assert results[guarded]["verdict"] == "unproved"
+    message = results[guarded]["diagnostic"]["msg"]
+    assert "l-sub(#xs, 1i, 0i)" in message and "l-sub(#xs, 2i, 0i)" not in message, message
     path = root / "orders-selected.json"
     verify(root, 124, "--total", "--proof-report", path, "--proof-witness=#x",
            fixture=fixture)
     selected = read_report(path, expected)
-    for key in (wrong, sibling):
+    for key in (wrong, sibling, guarded):
         assert selected[key].pop("bindings") == {"#x": {"type": "unavailable"}}
     assert selected == results
 
