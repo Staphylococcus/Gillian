@@ -39,3 +39,21 @@ function wrongZero(x) { return x % 1; }
  @post (! (ret == ret))
 */
 function zeroDivisor(x, y) { return x % y; }
+
+/** @id fraction
+ @pre (x v== #x) * types(#x : Num) * (0.75 <=# #x) * (#x <# 1.5)
+ @post (ret == (#x - 0.75))
+*/
+function fraction(x) { return x % 0.75; }
+
+/** @id wrongFraction
+ @pre (x v== #x) * types(#x : Num) * (0.75 <=# #x) * (#x <# 1.5)
+ @post (ret == #x)
+*/
+function wrongFraction(x) { return x % 0.75; }
+
+/** @id inclusiveUpper
+ @pre (x v== #x) * types(#x : Num) * (0.75 <=# #x) * (#x <=# 1.5)
+ @post (ret == (#x - 0.75))
+*/
+function inclusiveUpper(x) { return x % 0.75; }

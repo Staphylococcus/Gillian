@@ -1410,8 +1410,8 @@ let remainder_magnitude x y =
     (fp_arith "fp.mul" (unsigned_number rem) (number_literal 0x1p-52))
     scale
 
-(* ECMAScript Number::remainder. Share the definition across nested uses. *)
-let def_number_remainder =
+(* ECMAScript Number::remainder. Share each definition across nested uses. *)
+let number_remainder_definition ~single_step name =
   let x = atom "x" and y = atom "y" in
   let absolute = fp_un "fp.abs" in
   let signed magnitude =
@@ -1432,28 +1432,53 @@ let def_number_remainder =
     in
     signed (unsigned_number (app_ "bvurem" [ bits x; bits y ]))
   in
+  let fallback = signed (remainder_magnitude x y) in
+  let residue =
+    if single_step then
+      (* The enclosing guards leave finite |x| >= |y| > 0 here. Doubling
+         |y| is exact or overflows to +infinity, in which case every finite
+         |x| is below the exact double. Strict inequality excludes quotient
+         magnitude two. Sterbenz's lemma makes the subtraction exact even
+         for subnormals. At the upper endpoint the quotient is exactly two,
+         so return signed zero. Both endpoints preserve the sign of x. *)
+      let ax = absolute x and ay = absolute y in
+      let twice = fp_arith "fp.add" ay ay in
+      ite
+        (fp_bin "fp.lt" ax twice)
+        (signed (fp_arith "fp.sub" ax ay))
+        (ite (fp_bin "fp.eq" ax twice) (signed (number_literal 0.)) fallback)
+    else fallback
+  in
   let general =
     ite
       (bool_or (bool_not (fp_finite x)) (fp_un "fp.isNaN" y))
       (number_literal nan)
-      (ite
-         (fp_bin "fp.lt" (absolute x) (absolute y))
-         x
-         (signed (remainder_magnitude x y)))
+      (ite (fp_bin "fp.lt" (absolute x) (absolute y)) x residue)
   in
   let result =
     ite (fp_un "fp.isZero" y) (number_literal nan)
       (ite (bool_and (safe x) (safe y)) integer general)
   in
-  make_definition
-    [
-      define_fun "gil_number_remainder"
-        [ ("x", t_number); ("y", t_number) ]
-        t_number result;
-    ]
+  let args = [ ("x", t_number); ("y", t_number) ] in
+  (name, make_definition [ define_fun name args t_number result ])
 
-let encode_binop (op : BinOp.t) (p1 : Encoding.t) (p2 : Encoding.t) : Encoding.t
-    =
+let remainder_for_divisor =
+  let ordinary =
+    number_remainder_definition ~single_step:false "gil_number_remainder"
+  in
+  let literal =
+    number_remainder_definition ~single_step:true "gil_number_remainder_literal"
+  in
+  (* Keep symbolic divisors and the power-of-two mask free of the extra
+     branch. frexp normalizes even subnormal powers of two to 0.5. *)
+  function
+  | Expr.Lit (Num d)
+    when Float.is_finite d && d <> 0. && fst (Float.frexp (abs_float d)) <> 0.5
+    -> literal
+  | _ -> ordinary
+
+let encode_binop ~right (op : BinOp.t) (p1 : Encoding.t) (p2 : Encoding.t) :
+    Encoding.t =
   let open Encoding in
   let>- _ = p1 in
   let>- _ = p2 in
@@ -1511,8 +1536,9 @@ let encode_binop (op : BinOp.t) (p1 : Encoding.t) (p2 : Encoding.t) : Encoding.t
   | FMod ->
       let>- p1 = get_num p1 in
       let>- p2 = get_num p2 in
-      require_definition def_number_remainder;
-      app_ "gil_number_remainder" [ p1.expr; p2.expr ] >- NumberType
+      let name, definition = remainder_for_divisor right in
+      require_definition definition;
+      app_ name [ p1.expr; p2.expr ] >- NumberType
   | FLessThan ->
       let>- p1 = get_num p1 in
       let>- p2 = get_num p2 in
@@ -2214,7 +2240,7 @@ let rec encode_logical_expression
             ordinary
           >- BooleanType
       | _ -> ordinary >- BooleanType)
-  | BinOp (le1, op, le2) -> encode_binop op (f le1) (f le2)
+  | BinOp (le1, op, le2) -> encode_binop ~right:le2 op (f le1) (f le2)
   | NOp (SetUnion, les) ->
       let>-- les = List.map f les in
       let>-- sets = List.map get_set les in

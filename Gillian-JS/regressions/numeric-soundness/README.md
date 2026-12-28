@@ -84,15 +84,26 @@ binary64 quotient can overflow or cross an integer boundary, and IEEE
 `fp.rem` chooses the nearest quotient (`7 % 4` must give 3). The encoding
 uses neither division on floats nor an assumption about the operands.
 
-Each call shares one SMT definition. Either sign of a zero divisor produces
-NaN. The definition tests both operands for finite integrality and magnitude
+Both SMT definitions handle either sign of a zero divisor by returning
+NaN. Each tests both operands for finite integrality and magnitude
 at most 2^53 − 1. When both pass, unsigned 53-bit remainder on the magnitudes
 gives the exact result. Restoring the dividend's sign preserves negative zero.
 
 Otherwise NaN inputs and infinite dividends give NaN. A larger divisor
-magnitude, including infinity, leaves the dividend unchanged. For the other
-finite inputs write each magnitude as `m × 2^(e − 1075)`, using exponent
-field 1 and no implicit leading bit for subnormals. In units of the divisor's
+magnitude, including infinity, leaves the dividend unchanged.
+
+For finite, nonzero literal divisors other than powers of two, the encoder
+uses an additional shortcut in the general path. Let `a = abs(x)` and
+`b = abs(y)`. For `b ≤ a < 2b` the truncated quotient has magnitude one.
+Sterbenz's lemma guarantees exact binary64 subtraction of these magnitudes,
+including subnormal results. Doubling `b` is exact unless it overflows to
+infinity, in which case every finite `a` satisfies the strict upper bound.
+At `a = 2b` the remainder is zero. Both cases restore the dividend's sign,
+so negative exact multiples produce negative zero. Symbolic divisors and
+powers of two keep the original SMT definition to avoid extra solver work.
+
+For the remaining finite inputs write each magnitude as `m × 2^(e − 1075)`.
+Use exponent field 1 and no implicit leading bit for subnormals. In units of the divisor's
 lowest bit the remainder is
 `(mx × 2^(ex − ey)) mod my`. The exponent gap ranges from 0 to 2045.
 Each of its 11 bits selects an exact integer factor. If `my` is a power of
@@ -114,7 +125,7 @@ python3 Gillian-JS/regressions/numeric-soundness/remainder.py \
   _build/default/Gillian-JS/bin/gillian_js.exe
 ```
 
-The native differential test checks 50 edge pairs and 128 seeded pairs
+The native differential test checks 123 edge pairs and 128 seeded pairs
 against Node.js 24.13.0 through concrete execution, constant folding,
 reduction and direct SMT. It compares NaNs by classification and all other
 results by bits. The frontend runner requires complete, non-vacuous reports
@@ -135,10 +146,31 @@ These observations set no performance thresholds.
 | `fractional` — nonintegral operands | 0.10 s | 0.02 s | 31 MiB |
 | `zeroDivisor` — either zero sign | 0.24 s | 0.16 s | 125 MiB |
 
-With a 100 ms SMT budget, the required `integerTest` remainder query timed
-out. Gillian returned exit 124 and verdict `unknown`. At the normal 30 s
-budget Z3 also timed out proving `x % 0.75 === x - 0.75` for
-`0.75 ≤ x < 1.5`. Counterexample search for `x % y >= 0` with integer
+### Fractional interval regression
+
+The `fraction` contract proves `x % 0.75 === x - 0.75` for `0.75 ≤ x < 1.5`.
+The runner also requires a postcondition failure for claiming the result equals `x` and for
+extending the subtraction claim to `x = 1.5`. At that endpoint the result
+is zero, while subtraction gives 0.75.
+
+Two runs per revision with OCaml 5.3.0 and Z3 4.13.3 used the same
+30-second solver limit, normal logging and SMT query dumps. Times include
+the full CLI invocation. All successful proofs below ended with UNSAT on
+the required remainder queries.
+
+| Contract | Before (`24e2990c`) | With the shortcut |
+| --- | --- | --- |
+| `fraction` | unknown, 30.14 s and 30.13 s | proved, 2.52 s and 3.11 s |
+| `wrongFraction` | unproved, 4.41 s and 5.09 s | unproved, 2.95 s and 2.89 s |
+| `inclusiveUpper` | unknown, 30.19 s and 30.20 s | unproved, 13.13 s and 9.86 s |
+| `integerTest` | proved, 5.91 s and 11.25 s | proved, 6.45 s and 8.75 s |
+| `negativeRemainder` | proved, 1.95 s and 2.93 s | proved, 2.77 s and 2.93 s |
+
+With a 100 ms SMT budget, the required `fraction` query timed out.
+Gillian returned exit 124 and verdict `unknown`, as in the earlier
+`integerTest` timeout control.
+
+Counterexample search for `x % y >= 0` with integer
 `-8 ≤ x < 0` and `1 < y ≤ 4` sometimes exhausted the same budget.
 An inconclusive result establishes neither validity nor infeasibility.
 

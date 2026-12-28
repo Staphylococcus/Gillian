@@ -25,6 +25,22 @@ const pairs = [
   [huge, 2 ** 1023], [huge, -huge], [huge, 0.1], [tiny, -0],
 ];
 
+// For positive binary64 values, adjacent bit patterns give the neighbours
+// of each boundary. Include a subnormal divisor and a double that overflows.
+for (const d of [0.75, 3 * tiny, 0.75 * huge]) {
+  for (const boundary of [d, 2 * d]) {
+    buffer.writeDoubleBE(boundary);
+    const word = buffer.readBigUInt64BE();
+    for (const offset of [-1n, 0n, 1n]) {
+      if (boundary === Infinity && offset > 0n) continue;
+      buffer.writeBigUInt64BE(word + offset);
+      const x = buffer.readDoubleBE();
+      pairs.push([x, d], [-x, d], [x, -d], [-x, -d]);
+    }
+  }
+}
+for (const x of [0, -0, Infinity, -Infinity, NaN]) pairs.push([x, 0.75]);
+
 let seed = 6800n;
 function random() {
   seed = BigInt.asUintN(64, seed * 6364136223846793005n + 1442695040888963407n);
