@@ -44,8 +44,14 @@ val expand :
 
 val preparation_error : t option -> kind -> string -> int -> string -> unit
 
-val construction_error :
-  t option -> kind -> string -> int * int -> Gillian_result.Error.t -> unit
+val preparation_exception :
+  ?part:int ->
+  t option ->
+  kind ->
+  string ->
+  int ->
+  Gillian_result.Error.t ->
+  unit
 
 val prepare : t option -> kind -> string -> int -> int -> unit
 val find : t option -> kind -> string -> int * int -> check option

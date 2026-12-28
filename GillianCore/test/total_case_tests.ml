@@ -214,6 +214,50 @@ proc answer() { ret := 0i; return };
   ] -> ()
   | _ -> Alcotest.fail "lost pending test or renumbered an unprepared sibling"
 
+let failed_normalization () =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result =
+    run ~unfold:false
+      (program
+         {|
+spec answer(xs)
+[[ (xs == #xs) * types(#xs : List) ]] [[ (ret == 0i) ]] normal;
+[[ (xs == #xs) * types(#xs : List) * (l-nth(#xs, 0i) == 1i) ]] [[ (ret == 0i) ]] normal;
+[[ (xs == #xs) * types(#xs : List) ]] [[ (ret == 0i) ]] normal
+proc answer(xs) { ret := 0i; return };
+|})
+  in
+  match (slots, result) with
+  | ( [
+        { checks = [ { result = None; _ } ]; preparation_errors = []; _ };
+        { checks = []; preparation_errors = [ reason ]; _ };
+        { checks = []; preparation_errors = []; _ };
+      ],
+      Error (AnalysisFailures _ as error) ) ->
+      Alcotest.(check string)
+        "normalization error"
+        (Gillian_result.Error.show_brief error)
+        reason
+  | _, Error e ->
+      Alcotest.failf "lost normalization error: %a" Gillian_result.Error.pp e
+  | _ -> Alcotest.fail "undefined precondition succeeded"
+
+let failed_final_local () =
+  with_total [ "answer" ] @@ fun () ->
+  let saved = !C.proof_final_locals in
+  Fun.protect ~finally:(fun () -> C.proof_final_locals := saved) @@ fun () ->
+  C.proof_final_locals := [ ("answer", "x", "#w") ];
+  match run (program answer) with
+  | ( [ { checks = []; preparation_errors = [ reason ]; _ } ],
+      Error (OperationError _ as error) ) ->
+      Alcotest.(check string)
+        "final-local error"
+        (Gillian_result.Error.show_brief error)
+        reason
+  | _, Error e ->
+      Alcotest.failf "lost final-local error: %a" Gillian_result.Error.pp e
+  | _ -> Alcotest.fail "absent POST witness succeeded"
+
 let failed_plan () =
   with_total [ "answer" ] @@ fun () ->
   let slots, result =
@@ -427,6 +471,8 @@ let tests =
       ("missing requested lemma", missing true);
       ("procedure expansion", split);
       ("interrupted normalization", interrupted);
+      ("raised normalization failure", failed_normalization);
+      ("invalid final local", failed_final_local);
       ("failed middle matching plan", failed_plan);
       ("undefined entry variant", failed_rank);
       ("exception after passing state", later_failure false);

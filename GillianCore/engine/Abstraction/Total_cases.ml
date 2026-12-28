@@ -154,19 +154,21 @@ let find cases kind name (index, part) =
 let record check (outcome : outcome) =
   Option.iter (fun check -> check.outcomes <- outcome :: check.outcomes) check
 
-(* Construction can fail after registration but before execution. Preserve
-   the original error without treating an unbuilt test as a failed proof. *)
-let construction_error cases kind name (index, part) error =
+(* Before registration only the original slot exists. During construction,
+   also mark the affected check incomplete without claiming a failed proof. *)
+let preparation_exception ?part cases kind name index error =
   Option.iter
     (fun t ->
       let parent = lookup t kind name index in
       let reason = Gillian_result.Error.show_brief error in
       parent.slot.preparation_errors <- reason :: parent.slot.preparation_errors;
       (* Unchecked cases normalize without generating executable tests. *)
-      if Array.length parent.generated > 0 then (
-        let check = parent.generated.(part) in
-        check.outcomes <- [ Incomplete error ];
-        check.result <- Some (Error error)))
+      match part with
+      | Some part when Array.length parent.generated > 0 ->
+          let check = parent.generated.(part) in
+          check.outcomes <- [ Incomplete error ];
+          check.result <- Some (Error error)
+      | _ -> ())
     cases
 
 let run check f =

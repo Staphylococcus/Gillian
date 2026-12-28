@@ -136,6 +136,24 @@ struct
     VerificationResults.reset global_results;
     SAInterpreter.reset_call_graph ()
 
+  let preparing ?part cases kind name id loc f =
+    let report = Total_cases.preparation_exception ?part cases kind name id in
+    try f () with
+    | Gillian_result.Exc.Gillian_error error as exn ->
+        let bt = Printexc.get_raw_backtrace () in
+        report error;
+        Printexc.raise_with_backtrace exn bt
+    | Failure msg ->
+        let msg =
+          Fmt.str "Preprocessing %s failed during normalisation\n%s" name msg
+        in
+        let error =
+          Gillian_result.Error.make_analysis_failures ~is_preprocessing:true
+            ?loc msg
+        in
+        report error;
+        raise (Gillian_result.Exc.Gillian_error error)
+
   let testify
       ?cases
       ?preparation_origin
@@ -416,52 +434,36 @@ struct
             (Some test, Some ((pre', snd pre), posts, verifier_scope))
     in
     Gillian_result.with_target func_or_lemma_name @@ fun () ->
-    let preprocessing_error msg =
-      let msg =
-        Fmt.str "Preprocessing %s failed during normalisation\n%s" name msg
-      in
-      Gillian_result.Error.make_analysis_failures ~is_preprocessing:true
-        ?loc:(snd pre) msg
-    in
-    let construct part state =
-      let report = Total_cases.construction_error cases kind name (id, part) in
-      try test_of_normalised_state part state with
-      | Gillian_result.Exc.Gillian_error error as exn ->
-          let bt = Printexc.get_raw_backtrace () in
-          report error;
-          Printexc.raise_with_backtrace exn bt
-      | Failure msg ->
-          let error = preprocessing_error msg in
-          report error;
-          raise (Gillian_result.Exc.Gillian_error error)
-    in
-    try
-      (* Step 1 - normalise the precondition *)
-      match
-        Normaliser.normalise_assertion ~init_data ~pred_defs:preds
-          ~pvars:(SS.of_list params) (fst pre)
-      with
-      | Error reason when !Config.Verification.total ->
-          Total_cases.preparation_error cases kind name id reason;
-          Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0) "error";
-          Totality.unsupported
-            (name
-           ^ " precondition could not be normalized; proof coverage is \
-              incomplete.")
-      | Error _ ->
-          Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0) "error";
-          [ (None, None) ]
-      | Ok [] when !Config.Verification.total ->
-          Total_cases.preparation_error cases kind name id "No normalized states";
-          Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0) "empty";
-          Totality.unsupported (name ^ " has no normalized precondition cases.")
-      | Ok normalised_assertions ->
-          Preparation_provenance.normalised preparation_origin ~to_verify
-            (fun () -> List.length normalised_assertions) "ok";
-          if to_verify then
-            Total_cases.prepare cases kind name id (List.length normalised_assertions);
-          List.mapi construct normalised_assertions
-    with Failure msg -> raise (Gillian_result.Exc.Gillian_error (preprocessing_error msg))
+    (* Keep returned errors outside the handler: they already carry a reason. *)
+    match
+      preparing cases kind name id (snd pre) (fun () ->
+          Normaliser.normalise_assertion ~init_data ~pred_defs:preds
+            ~pvars:(SS.of_list params) (fst pre))
+    with
+    | Error reason when !Config.Verification.total ->
+        Total_cases.preparation_error cases kind name id reason;
+        Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0) "error";
+        Totality.unsupported
+          (name
+         ^ " precondition could not be normalized; proof coverage is \
+            incomplete.")
+    | Error _ ->
+        Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0) "error";
+        [ (None, None) ]
+    | Ok [] when !Config.Verification.total ->
+        Total_cases.preparation_error cases kind name id "No normalized states";
+        Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0) "empty";
+        Totality.unsupported (name ^ " has no normalized precondition cases.")
+    | Ok normalised_assertions ->
+        Preparation_provenance.normalised preparation_origin ~to_verify
+          (fun () -> List.length normalised_assertions) "ok";
+        if to_verify then
+          Total_cases.prepare cases kind name id (List.length normalised_assertions);
+        List.mapi
+          (fun part state ->
+            preparing ~part cases kind name id (snd pre) (fun () ->
+                test_of_normalised_state part state))
+          normalised_assertions
 
   let testify_sspec
       ?cases
@@ -478,7 +480,8 @@ struct
       if proc = name then Some Spec.{vsb_source=Expr.PVar source;
                                     vsb_target=Expr.LVar target}
       else None) !Config.Verification.proof_final_locals in
-    check_final_locals sspec final_locals;
+    preparing cases Procedure name id (snd sspec.ss_pre) (fun () ->
+        check_final_locals sspec final_locals);
     let+ stest, sspec' =
       testify ?cases
         ?preparation_origin:(Preparation_provenance.origin "procedure" name sspec)
