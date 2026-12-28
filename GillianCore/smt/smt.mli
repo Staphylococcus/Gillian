@@ -56,6 +56,10 @@ val model_scalars :
 (** Capture the actual command stream for a synchronous solver control. *)
 val trace_commands : (unit -> 'a) -> 'a * Sexplib.Sexp.t list
 
+(** Capture each synchronous native command and its actual reply. *)
+val trace_command_replies :
+  (unit -> 'a) -> 'a * (Sexplib.Sexp.t * Sexplib.Sexp.t) list
+
 (** Release only query encoding, SAT-result and inconclusive-precheck memo
     entries after a complete verification case, including its POST analysis.
     Live models retain their own values and datatype declarations. This does
@@ -155,6 +159,12 @@ val exec_sat :
 (* Caller labels are diagnostic only; native formulas, policies and caches
    are independent of them. Native result logs join the actual dump filename. *)
 val proves_unsat : ?caller_kind:string -> Expr.Set.t -> (string, Type.t) Hashtbl.t -> bool
+
+(** As [proves_unsat] on [premises] plus [piece]. Only the current failed
+    goal can select the two-step rank strategy, never a shared premise. *)
+val proves_numeric_piece_unsat :
+  kind:[ `Entailment | `Rank_case ] -> piece:Expr.t ->
+  Expr.Set.t -> (string, Type.t) Hashtbl.t -> bool
 
 (** Validate the complete trimmed-counter candidate independently of
     earlier witness searches. A failed guess does not establish UNSAT. *)

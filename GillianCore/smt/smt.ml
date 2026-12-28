@@ -424,12 +424,13 @@ let primary_check (solver : Simple_smt.solver) command : Simple_smt.result =
   | Sexplib.Sexp.Atom "unknown" -> Unknown
   | answer -> raise (UnexpectedSolverResponse answer)
 
-let trace_commands f =
+let trace_command_replies f =
   let original = !solver in
   let commands = ref [] in
   let command term =
-    commands := term :: !commands;
-    original.command term
+    let reply = original.command term in
+    commands := (term, reply) :: !commands;
+    reply
   in
   let traced = { original with command } in
   solver := traced;
@@ -438,6 +439,10 @@ let trace_commands f =
     (fun () ->
       let result = f () in
       (result, List.rev !commands))
+
+let trace_commands f =
+  let result, trace = trace_command_replies f in
+  result, List.map fst trace
 
 let cmd s = ack_command !solver s
 let reset = list [ atom "reset" ]
@@ -2740,7 +2745,7 @@ let number_rank_atom gamma =
 (* Only change search for a failed strict descent from M - p to
    M - ((p + 1) + 1), allowing one exact alias for the new position.
    Keep every original assertion, including both rounded additions. *)
-let two_step_rank_descent fs gamma =
+let two_step_rank_descent piece fs gamma =
   let atom = number_rank_atom gamma in
   let maximum = Expr.num 9007199254740991. in
   let defined_by name value =
@@ -2763,10 +2768,11 @@ let two_step_rank_descent fs gamma =
          | _ -> decreases_from before after)
     | _ -> false
   in
-  Expr.Set.exists descent fs
+  descent piece
   && Expr.Set.for_all (function Expr.UnOp (Not, e) -> atom e | e -> atom e) fs
 
 let exec_sat'
+    ~rank_check
     ~caller_kind
     ~timeout_ms
     ~phase_selection
@@ -2776,9 +2782,7 @@ let exec_sat'
   let cost = smt_cost_profile caller_kind in
   let () = ensure_solver_open () in
   let primary_command =
-    if raw_unknown && rank_check_policy caller_kind phase_selection
-       && two_step_rank_descent fs gamma
-    then rank_check_command
+    if rank_check then rank_check_command
     else primary_check_command_for_phase phase_selection
   in
   let primary_command_text = primary_check_command_text primary_command in
@@ -2908,13 +2912,14 @@ let exec_sat'
   ret
 
 let run_sat
+    ?(rank_check = false)
     ~caller_kind
     ?(timeout_ms = List.assoc "timeout" z3_config)
     ~phase_selection
     ~raw_unknown
     (fs : Expr.Set.t)
     (gamma : typenv) : model option =
-  try exec_sat' ~caller_kind ~timeout_ms ~phase_selection ~raw_unknown fs gamma
+  try exec_sat' ~rank_check ~caller_kind ~timeout_ms ~phase_selection ~raw_unknown fs gamma
   with UnexpectedSolverResponse response as e ->
     let additional_data =
       [
@@ -3108,7 +3113,7 @@ let prefix_length_counter_model fs gamma =
 
 (* This is only a sufficient UNSAT check, not a satisfiability decision.
    Native unknown is inconclusive; model/encoding/solver errors still propagate. *)
-let proves_unsat ?(caller_kind = "optional-unsat") (fs : Expr.Set.t) (gamma : typenv) : bool =
+let proves_unsat_with ~rank_check ~caller_kind (fs : Expr.Set.t) (gamma : typenv) : bool =
   let key = formula_key fs gamma in
   match Formula_cache.find_opt sat_cache key with
   | Some result -> Option.is_none result
@@ -3122,7 +3127,7 @@ let proves_unsat ?(caller_kind = "optional-unsat") (fs : Expr.Set.t) (gamma : ty
             | Some _ as witness -> witness
             | None -> (match prefix_length_counter_model fs gamma with
               | Some _ as witness -> witness
-              | None -> run_sat ~caller_kind ~timeout_ms:(optional_timeout 5000) ~phase_selection:3
+              | None -> run_sat ~rank_check ~caller_kind ~timeout_ms:(optional_timeout 5000) ~phase_selection:3
                   ~raw_unknown:true fs gamma))
         in
         remember_formula sat_cache key result;
@@ -3130,6 +3135,18 @@ let proves_unsat ?(caller_kind = "optional-unsat") (fs : Expr.Set.t) (gamma : ty
       with SMT_unknown ->
         remember_formula inconclusive_prechecks key ();
         false)
+
+let proves_unsat ?(caller_kind = "optional-unsat") fs gamma =
+  proves_unsat_with ~rank_check:false ~caller_kind fs gamma
+
+let proves_numeric_piece_unsat ~kind ~piece premises gamma =
+  let caller_kind = match kind with
+    | `Entailment -> "optional-entailment-numeric-piece"
+    | `Rank_case -> "optional-numeric-rank-case"
+  in
+  let fs = Expr.Set.add piece premises in
+  let rank_check = two_step_rank_descent piece fs gamma in
+  proves_unsat_with ~rank_check ~caller_kind fs gamma
 
 (* A suffix-only, binder-free compiler copy. The caller retains its original
    frame and caches; a model of this copy is never returned or published. *)
@@ -3888,7 +3905,7 @@ let number_rank_cases fs gamma =
   List.find_map (fun e -> match alternatives e with
     | Some cases when List.length cases >= 2
         && Expr.Set.cardinal premises + 1 < Expr.Set.cardinal fs ->
-        Some (List.map (fun failed -> Expr.Set.add failed premises) cases)
+        Some (premises, cases)
     | _ -> None) (Expr.Set.elements fs)
 
 let numeric_unsat_precheck (fs : Expr.Set.t) (gamma : typenv) : bool =
@@ -3906,7 +3923,9 @@ let numeric_unsat_precheck (fs : Expr.Set.t) (gamma : typenv) : bool =
     in
     let rank_impossible = has_utf16_ref &&
       (match number_rank_cases fs gamma with
-       | Some cases -> List.for_all (fun branch -> proves_unsat ~caller_kind:"optional-numeric-rank-case" branch gamma) cases
+       | Some (premises, cases) ->
+           List.for_all (fun piece ->
+             proves_numeric_piece_unsat ~kind:`Rank_case ~piece premises gamma) cases
        | None -> false) in
     if rank_impossible then true
     else if not has_utf16_ref then false

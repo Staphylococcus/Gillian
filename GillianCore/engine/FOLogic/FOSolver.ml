@@ -1649,9 +1649,8 @@ let check_entailment_simplified
         && Expr.Set.mem right_f numeric
         && List.for_all
              (fun piece ->
-               Smt.proves_unsat ~caller_kind:"optional-entailment-numeric-piece"
-                 (Expr.Set.add piece (Expr.Set.remove right_f numeric))
-                 gamma_tbl)
+               Smt.proves_numeric_piece_unsat ~kind:`Entailment ~piece
+                 (Expr.Set.remove right_f numeric) gamma_tbl)
              pieces
       in
       (* Empty UTF-16 length sufficient check. The negated goal

@@ -815,9 +815,11 @@ let rank_command =
   Sexplib.Sexp.of_string "(check-sat-using (then simplify solve-eqs fpa2bv qfbv))"
 
 let check_rank_dispatch label expected f =
-  let result, commands = Smt.trace_commands f in
-  Alcotest.(check int) (label ^ " bit-vector checks") expected
-    (List.length (List.filter (( = ) rank_command) commands));
+  let result, trace = Smt.trace_command_replies f in
+  let replies = List.filter_map (fun (command, reply) ->
+    if command = rank_command then Some (Sexplib.Sexp.to_string_mach reply)
+    else None) trace in
+  Alcotest.(check (list string)) (label ^ " bit-vector replies") expected replies;
   result
 
 let numeric_rank () =
@@ -856,7 +858,7 @@ let numeric_rank () =
         goals gamma
     in
     List.iter
-      (fun (name, after_position, facts, expected_checks) ->
+      (fun (name, after_position, facts, expected_replies) ->
         let rank = bin FMinus maximum after_position in
         let goals =
           [
@@ -868,15 +870,25 @@ let numeric_rank () =
         Alcotest.(check bool)
           (name ^ " actual Number rank")
           true
-          (check_rank_dispatch name expected_checks (fun () -> entails facts goals));
+          (check_rank_dispatch name expected_replies (fun () -> entails facts goals));
         Alcotest.(check bool)
           (name ^ " wrong nondecreasing rank")
           false
           (entails facts [ bin FLessThanEqual before rank ]))
       [
-        ("one increment", next, base, 0);
-        ("two increments", twice, bin FLessThan next len :: base, 1);
-      ]
+        ("one increment", next, base, []);
+        ("two increments", twice, bin FLessThan next len :: base, [ "unsat" ]);
+      ];
+    let failed pos = not_ (bin FLessThan (bin FMinus maximum pos) before) in
+    let premises = Expr.Set.of_list [
+      bin ValueEqual position (Expr.num 0.);
+      bin ValueEqual before (bin FMinus maximum position);
+      failed twice;
+    ] in
+    Alcotest.(check bool) "two-step premise does not select the tactic" true
+      (check_rank_dispatch "one-step goal with two-step premise" [] (fun () ->
+         Smt.proves_numeric_piece_unsat ~kind:`Entailment ~piece:(failed next)
+           premises (Gamma.as_hashtbl gamma)))
   in
   let saved_dump = !Config.dump_smt in
   Config.dump_smt := true;
@@ -4248,7 +4260,7 @@ let rank_case_split () =
   Config.dump_smt := true;
   Fun.protect ~finally:(fun () -> Config.dump_smt := saved_dump) (fun () ->
     Alcotest.(check bool) "captured rank failure is impossible" true
-      (Option.is_none (check_rank_dispatch "aliased rank" 1
+      (Option.is_none (check_rank_dispatch "aliased rank" [ "unsat" ]
          (fun () -> Smt.check_sat facts g)));
     List.iteri (fun index branch ->
       let prefix = Fmt.str "GIL query:\nFS: %a\nGAMMA: "
@@ -4270,12 +4282,13 @@ let rank_case_split () =
   let weak_cases = List.map (Expr.Set.remove bound) cases in
   let descent = List.nth weak_cases 2 in
   Alcotest.(check bool) "optional rank proof needs the maximum bound" false
-    (check_rank_dispatch "unbounded rank" 1 (fun () ->
-       Smt.proves_unsat ~caller_kind:"optional-numeric-rank-case" descent g));
+    (check_rank_dispatch "unbounded rank" [ "sat" ] (fun () ->
+       Smt.proves_numeric_piece_unsat ~kind:`Rank_case ~piece:(List.nth failed 2)
+         (Expr.Set.remove bound premises) g));
   Alcotest.(check bool) "missing maximum cannot prove all rank cases" false
     (List.for_all (fun branch -> Smt.proves_unsat branch g) weak_cases);
   Alcotest.(check bool) "missing maximum has native binary64 counterexample" true
-    (Option.is_some (check_rank_dispatch "required rank" 0 (fun () ->
+    (Option.is_some (check_rank_dispatch "required rank" [] (fun () ->
        Smt.exec_sat descent g)));
   rank_command_codec "optional-numeric-rank-case" true;
   rank_command_codec "optional-entailment-numeric-piece" true;
