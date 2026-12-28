@@ -41,6 +41,9 @@ def verify(binary, procedure, diagnostic=None, *options):
 
 if __name__ == "__main__":
     exe = Path(sys.argv[1]).resolve()
+    verify(exe, "fraction")
+    verify(exe, "wrongFraction", POST)
+    verify(exe, "inclusiveUpper", POST)
     verify(exe, "integerTest")
     verify(exe, "fractional")
     verify(exe, "negativeRemainder")

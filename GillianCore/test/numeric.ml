@@ -116,6 +116,42 @@ let symbolic_remainder () =
       check_sat "remainder need not take the divisor's sign" true
         [ same x (n (-7.)); same y (n 4.); bin FLessThan rem (n 0.) ])
 
+(* Check the native definition even when Z3 can prove a case by simplifying
+   the bindings. Only non-power-of-two literal divisors need fp.sub. *)
+let remainder_dispatch () =
+  let rec contains name = function
+    | Sexplib.Sexp.Atom a -> String.equal a name
+    | List terms -> List.exists (contains name) terms
+  in
+  let check ?(symbolic = false) label value shortcut =
+    let divisor = if symbolic then y else n value in
+    let fs =
+      Expr.Set.of_list
+        [
+          bin ValueEqual x (n (-1.25));
+          bin ValueEqual y (n value);
+          neg
+            (bin ValueEqual (bin FMod x divisor) (n (mod_float (-1.25) value)));
+        ]
+    in
+    let result, commands =
+      Smt.trace_commands (fun () ->
+          Smt.exec_sat fs (Gamma.as_hashtbl (gamma ())))
+    in
+    Alcotest.(check bool) (label ^ " result") true (Option.is_none result);
+    let definitions = List.filter (contains "bvurem") commands in
+    Alcotest.(check int) (label ^ " integer path") 1 (List.length definitions);
+    Alcotest.(check bool)
+      (label ^ " subtraction") shortcut
+      (List.exists (contains "fp.sub") definitions)
+  in
+  check "unit" 1. false;
+  check "negative power of two" (-0.5) false;
+  check "subnormal power of two" 5e-324 false;
+  check ~symbolic:true "symbolic" 0.75 false;
+  check "literal" 0.75 true;
+  check "negative literal" (-1.125) true
+
 let remainder_vectors () =
   let open Yojson.Basic.Util in
   let number bits =
@@ -1108,4 +1144,5 @@ let tests =
     ("counterexample model", `Quick, model);
     ("symbolic Number remainder", `Quick, symbolic_remainder);
     ("JavaScript remainder differential", `Quick, remainder_vectors);
+    ("Number remainder dispatch", `Quick, remainder_dispatch);
   ]
