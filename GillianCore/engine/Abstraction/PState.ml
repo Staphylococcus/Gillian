@@ -1549,18 +1549,6 @@ module Make (State : SState.S) :
         let names = SS.of_list (List.map fst bindings) in
         if SS.cardinal names <> List.length bindings then
           Totality.unsupported "duplicate summary substitution bindings.";
-        List.iter
-          (fun (case : Spec.st) ->
-            match case.ss_label with
-            | Some (name, _) when String.equal name label ->
-                let outside_pre = SS.diff names (Asrt.lvars (fst case.ss_pre)) in
-                if List.exists
-                     (fun (post, _) ->
-                       not (SS.is_empty (SS.inter outside_pre (Asrt.lvars post))))
-                     case.ss_posts
-                then Totality.unsupported "summary substitution for a post-only witness."
-            | _ -> ())
-          spec.data.spec_sspecs;
         let rec select = function
           | MP.Choice (left, right) -> (
               match (select left, select right) with

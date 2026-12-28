@@ -54,7 +54,9 @@ any suspended caller.
 A variable that occurs only in a postcondition can take a value during
 matching. A caller cannot choose that value through `use_subst`. In total
 mode a substitution selects only cases with the requested label and
-can supply each declared witness at most once. The verifier still checks
+can supply each declared input witness at most once. When a call omits
+a binding, the matcher keeps postcondition-only witnesses local even if
+the caller uses the same name. The verifier still checks
 the selected precondition against the call arguments.
 
 The normalizer substitutes predicate arguments simultaneously. For example,

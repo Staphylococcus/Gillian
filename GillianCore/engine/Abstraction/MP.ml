@@ -873,6 +873,21 @@ let pp ft mp =
   in
   aux ~prefix:"" mp
 
+(* Label completion also runs on calls without use_subst. Never let it
+   turn a post-only witness into the caller's same-named logical variable.
+   Unused declarations remain legal for definedness checks on arguments. *)
+let summary_label (case : Spec.st) =
+  match Spec.label_vars_to_set case.ss_label with
+  | Some (name, declared) when !Config.Verification.total ->
+      let inputs = Asrt.lvars (fst case.ss_pre) in
+      let outputs =
+        List.fold_left
+          (fun acc (post, _) -> SS.union acc (Asrt.lvars post))
+          SS.empty case.ss_posts
+      in
+      Some (name, SS.diff declared (SS.diff outputs inputs))
+  | label -> label
+
 let init_specs (preds : (string, int list) Hashtbl.t) (specs : Spec.t list) :
     ((string, spec) Hashtbl.t, err) result =
   let u_specs = Hashtbl.create Config.medium_tbl_size in
@@ -900,7 +915,7 @@ let init_specs (preds : (string, int list) Hashtbl.t) (specs : Spec.t list) :
                            (pair ~sep:(any ": ") string (list ~sep:comma string))))
                     sspec.ss_label);
               ( fst sspec.ss_pre,
-                ( Spec.label_vars_to_set sspec.ss_label,
+                ( summary_label sspec,
                   Some (sspec.ss_flag, List.map fst sspec.ss_posts) ) ))
             spec.spec_sspecs
         in

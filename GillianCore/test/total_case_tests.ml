@@ -1324,10 +1324,29 @@ proc answer(y) { ret := 0.0; return };
        equal exact)
     expected
 
+let omitted_witness call expected =
+  check_call ~lemmas:[ "Pick" ] ~procs:[ "helper"; "answer" ]
+    (pick
+    ^ Fmt.str
+        {|
+spec helper() <chosen: #w, #u> [[ emp ]] [[ (ret == #w) ]] normal
+proc helper() { apply Pick() [bind: #w]; ret := 0i; return };
+spec answer() [[ (#w == 1i) ]] [[ (ret == 1i) ]] normal
+proc answer() { ret := "helper"() %s; return };
+|}
+        call)
+    expected
+
 let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ( "no substitution keeps a post-only witness local",
+        omitted_witness "" `Mismatch );
+      ( "partial substitution keeps a post-only witness local",
+        omitted_witness "use_subst [chosen - #u: 1i]" `Mismatch );
+      ( "direct post-only substitution is unsupported",
+        omitted_witness "use_subst [chosen - #w: 1i]" `Unsupported );
       ( "unused label witness cannot capture a helper argument",
         check_call ~procs:[ "answer"; "helper" ]
           {|
