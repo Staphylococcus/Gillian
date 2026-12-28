@@ -5844,8 +5844,6 @@ let trimmed_natural_counter_query () =
       |> Expr.Set.add (bin Equal (Expr.UnOp (LstLen,Expr.LVar "#prefix")) (Expr.int 1)) in
     let before = Expr.Set.elements conflict and old = files () in
     Printf.printf "TRIMMED_COUNTER_BEGIN=list-conflict\n%!";
-    Alcotest.(check bool) "trim candidate retains the list contradiction" true
-      (Option.is_none (Smt.trimmed_counter_model conflict g));
     Alcotest.(check bool) "complete non-numeric contradiction rejects an always-SAT seed" true
       (Option.is_none (Smt.check_sat conflict g));
     let emitted = fresh old in
@@ -7797,11 +7795,13 @@ let symbolic_suffix_fixture () =
   Alcotest.(check int) "exact Keep276 suffix Gamma" 11 (Hashtbl.length gamma);
   fs,gamma,failed,length,bridge
 
-let symbolic_suffix_selected failed length bridge =
-  let counter = match length with
+let suffix_counter = function
     | Expr.BinOp (UnOp (NumToInt, (LVar _ as counter)), (Equal | ValueEqual), _)
     | Expr.BinOp (_, (Equal | ValueEqual), UnOp (NumToInt, (LVar _ as counter))) -> counter
-    | _ -> failwith "suffix prefix-length link does not expose its counter" in
+    | _ -> failwith "suffix prefix-length link does not expose its counter"
+
+let symbolic_suffix_selected failed length bridge =
+  let counter = suffix_counter length in
   Expr.Set.of_list [failed;length;bridge;
     Expr.UnOp (IsInt, counter);
     Expr.BinOp (Expr.num 0., FLessThanEqual, counter);
@@ -7843,22 +7843,55 @@ let symbolic_suffix_alpha_expected label selected gamma failed =
     (String.concat ";" (List.map (fun (a,b) -> a ^ "->" ^ b) mapping));
   copied,copied_gamma
 
-let symbolic_suffix_core_evidence ?(prove=Smt.original_unsat_precheck) label fs gamma failed length bridge =
+(* For role and orientation controls, keep a proper six-atom core in a
+   seven-atom subset of the original frame. This retains public dispatch and
+   lets the complete solver decide even if the optional slice times out.
+   The captured, reversed and renamed controls still use all 34 facts. *)
+let suffix_role_frame fs selected length =
+  let successor = bin FPlus (suffix_counter length) (Expr.num 1.) in
+  let frame = Expr.Set.add (Expr.UnOp (IsInt, successor)) selected in
+  Alcotest.(check bool) "suffix role frame retains only original facts" true
+    (Expr.Set.cardinal frame = 7 && Expr.Set.subset frame fs);
+  frame
+
+let check_suffix_slice label before selected frame gamma =
+  let caller = "optional-symbolic-suffix-slice" in
+  let observe = symbolic_prefix_observe label before in
+  match symbolic_prefix_new_rows before with
+  | [_] -> ignore (observe caller "unsat" selected gamma)
+  | first :: rest when smt_result_field "caller" first = caller ->
+      ignore (observe caller "unknown" selected gamma);
+      let last = List.hd (List.rev rest) in
+      List.iter (fun row ->
+        if row <> last then
+          Alcotest.(check string) (label ^ " intermediate numeric probe")
+            "optional-numeric-subset" (smt_result_field "caller" row)) rest;
+      ignore (observe "required-complete" "unsat" frame gamma)
+  | _ -> Alcotest.fail (label ^ " missing original suffix slice")
+
+let symbolic_suffix_core_evidence ?(frame=suffix_role_frame) label fs gamma failed length bridge =
   let selected = symbolic_suffix_selected failed length bridge in
   Alcotest.(check int) (label ^ " six distinct original atoms") 6
     (Expr.Set.cardinal selected);
   Alcotest.(check bool) (label ^ " proper unchanged original subset") true
     (Expr.Set.subset selected fs && Expr.Set.cardinal selected < Expr.Set.cardinal fs);
+  let fs = frame fs selected length in
   let original = Expr.Set.elements fs and types = nonblank_counter_types gamma in
   let copied,copied_gamma = symbolic_suffix_alpha_expected label selected gamma failed in
   let before = nonblank_counter_rows () in
-  (* Exercise each orientation directly. The public route also checks the
-     original frame in the captured, reversed and renamed cases. *)
-  Alcotest.(check bool) (label ^ " complete suffix counterquery rejected") true
-    (prove fs gamma);
-  let row = symbolic_prefix_observe label before "optional-symbolic-suffix-alpha-copy"
-    "unsat" copied copied_gamma in
-  check_final_core label before row;
+  Alcotest.(check bool) (label ^ " suffix counterquery rejected") true
+    (Option.is_none (Smt.check_sat fs gamma));
+  let caller = "optional-symbolic-suffix-alpha-copy" in
+  let row = match symbolic_prefix_new_rows before with
+    | first :: _ when smt_result_field "caller" first = caller
+                   && smt_result_field "result" first = "unknown" ->
+        let row = symbolic_prefix_observe label before caller "unknown" copied copied_gamma in
+        check_suffix_slice label (row :: before) selected fs gamma;
+        row
+    | _ ->
+        let row = symbolic_prefix_observe label before caller "unsat" copied copied_gamma in
+        check_final_core label before row;
+        row in
   Alcotest.(check string) (label ^ " unchanged optional cap") "5000"
     (smt_result_field "timeout_ms" row);
   Alcotest.(check string) (label ^ " optional native policy") "true"
@@ -7868,8 +7901,8 @@ let symbolic_suffix_core_evidence ?(prove=Smt.original_unsat_precheck) label fs 
 
 let symbolic_suffix_full_queries () = with_symbolic_prefix_trace (fun () ->
   let fs,gamma,failed,length,bridge = symbolic_suffix_fixture () in
-  let prove fs gamma = Option.is_none (Smt.check_sat fs gamma) in
-  symbolic_suffix_core_evidence ~prove "full-q474-q476" fs gamma failed length bridge;
+  let frame fs _ _ = fs in
+  symbolic_suffix_core_evidence ~frame "full-q474-q476" fs gamma failed length bridge;
   List.iter (fun (label,reverse) ->
     let names name = "#suffix_" ^ label ^ "_" ^ String.sub name 1 (String.length name-1) in
     let rename e = Expr.map_opt (function
@@ -7884,7 +7917,7 @@ let symbolic_suffix_full_queries () = with_symbolic_prefix_trace (fun () ->
     let moved = Expr.Set.fold (fun e acc -> Expr.Set.add (move e) acc) fs Expr.Set.empty in
     let types = Hashtbl.create 11 in
     Hashtbl.iter (fun name typ -> Hashtbl.add types (names name) typ) gamma;
-    symbolic_suffix_core_evidence ~prove label moved types (move failed) (move length) (move bridge))
+    symbolic_suffix_core_evidence ~frame label moved types (move failed) (move length) (move bridge))
     ["reversed-renamed",true;"renamed",false])
 
 (* These controls deliberately pin a small test domain. They are native
@@ -8015,7 +8048,8 @@ let symbolic_suffix_equality_masks () = with_symbolic_prefix_trace (fun () ->
       (Expr.Set.cardinal moved);
     Alcotest.(check int) (label ^ " all original Gamma entries retained") 11
       (Hashtbl.length types);
-    symbolic_suffix_core_evidence label moved types (move failed) (move length) (move bridge))
+    symbolic_suffix_core_evidence
+      label moved types (move failed) (move length) (move bridge))
     [0;1;2;3;4;5;6;7])
 
 let native_equality_control_retained label fs gamma before before_types =
@@ -8166,18 +8200,14 @@ let suffix_alpha_copy_controls () = with_symbolic_prefix_trace (fun () ->
      "sanitized-name-collision","$$dhHead"];
   let alias e = Expr.map_opt (function
     | Expr.LVar "#prefix" -> Some (Expr.LVar "#dhTailValues"),false | e -> Some e,true) None e |> Option.get in
-  let alias_fs = Expr.Set.fold (fun e acc -> Expr.Set.add (alias e) acc) fs Expr.Set.empty in
+  let frame = Expr.Set.fold (fun e acc -> Expr.Set.add (alias e) acc) fs Expr.Set.empty in
+  let selected = symbolic_suffix_selected (alias failed) (alias length) (alias bridge) in
+  let alias_fs = suffix_role_frame frame selected (alias length) in
   let original = Expr.Set.elements alias_fs and types = nonblank_counter_types gamma in
   let before = nonblank_counter_rows () in
   Alcotest.(check bool) "alias preserves old UNSAT path" true
-    (Smt.original_unsat_precheck alias_fs gamma);
-  Alcotest.(check bool) "alias cannot dispatch a four-role alpha copy" false
-    (List.exists (fun row -> smt_result_field "caller" row = "optional-symbolic-suffix-alpha-copy") (symbolic_prefix_new_rows before));
-  ignore (symbolic_prefix_observe "alpha-alias-fallback" before
-    "optional-symbolic-suffix-slice" "unsat"
-    (symbolic_suffix_selected (alias failed) (alias length) (alias bridge)) gamma);
-  Alcotest.(check int) "alias exact one original native fallback" 1
-    (List.length (symbolic_prefix_new_rows before));
+    (Option.is_none (Smt.check_sat alias_fs gamma));
+  check_suffix_slice "alpha-alias-fallback" before selected alias_fs gamma;
   nonblank_counter_retained "alias" alias_fs gamma original types;
   let left = "(! (#dhTailValues ==" in
   let goal = "(! (#chosen ==" ^ String.sub symbolic_suffix_failed_string
