@@ -47,6 +47,14 @@ val replay_required_unknown_input : string -> string
     across solver resets and cache hits. *)
 type model
 
+(** Read only explicit scalar definitions in the saved model, without
+    consulting the solver or completing missing interpretations. *)
+val model_scalars :
+  model -> Utils.Containers.SS.t -> Literal.t Utils.Containers.StringMap.t
+
+(** Capture the actual command stream for a synchronous solver control. *)
+val trace_commands : (unit -> 'a) -> 'a * Sexplib.Sexp.t list
+
 (** Release only query encoding, SAT-result and inconclusive-precheck memo
     entries after a complete verification case, including its POST analysis.
     Live models retain their own values and datatype declarations. This does

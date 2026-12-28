@@ -44,10 +44,16 @@ let () = Sys.(set_signal sigpipe Signal_ignore)
 
 exception SMT_unknown
 
+module StringMap = Containers.StringMap
+
 (* A model outlives the solver context that produced it, including through the
    SAT cache. Keep the actual datatype commands, not dynamic declaration
    builders whose user-datatype set can change on the next query. *)
-type model = { values : sexp; sort_declarations : sexp list }
+type model = {
+  values : sexp;
+  sort_declarations : sexp list;
+  variables : (string * Type.t option) option StringMap.t;
+}
 
 let pp_sexp = Sexplib.Sexp.pp_hum
 let pp_model fmt model = pp_sexp fmt model.values
@@ -409,6 +415,21 @@ let primary_check (solver : Simple_smt.solver) command : Simple_smt.result =
   | Sexplib.Sexp.Atom "sat" -> Sat
   | Sexplib.Sexp.Atom "unknown" -> Unknown
   | answer -> raise (UnexpectedSolverResponse answer)
+
+let trace_commands f =
+  let original = !solver in
+  let commands = ref [] in
+  let command term =
+    commands := term :: !commands;
+    original.command term
+  in
+  let traced = { original with command } in
+  solver := traced;
+  Fun.protect
+    ~finally:(fun () -> if !solver == traced then solver := original)
+    (fun () ->
+      let result = f () in
+      (result, List.rev !commands))
 
 let cmd s = ack_command !solver s
 let reset = list [ atom "reset" ]
@@ -2680,6 +2701,22 @@ let replay_required_unknown_input path =
   List.iter cmd setup;
   match primary_check !solver primary with Sat -> "sat" | Unsat -> "unsat" | Unknown -> "unknown"
 
+(* Match only actual free logical variables. SMT names alone do not identify
+   GIL inputs: identifiers are escaped, and locations also have sort Int.
+   A collision has no unambiguous interpretation. Do not retain mutable gamma. *)
+let model_variables fs gamma =
+  let names =
+    Expr.Set.fold (fun e acc -> SS.union (Expr.lvars e) acc) fs SS.empty
+  in
+  SS.fold
+    (fun name variables ->
+      StringMap.update (sanitize_identifier name)
+        (function
+          | None -> Some (Some (name, Hashtbl.find_opt gamma name))
+          | Some _ -> Some None)
+        variables)
+    names StringMap.empty
+
 let exec_sat'
     ~caller_kind
     ~timeout_ms
@@ -2809,6 +2846,7 @@ let exec_sat'
           {
             values = get_model !solver;
             sort_declarations = List.rev !sort_declarations;
+            variables = model_variables fs gamma;
           }
     | Unsat -> None
   in
@@ -5085,24 +5123,7 @@ let check_sat (fs : Expr.Set.t) (gamma : typenv) : model option =
 let is_sat (fs : Expr.Set.t) (gamma : typenv) : bool =
   Option.is_some (check_sat fs gamma)
 
-let lift_model
-    (model : model)
-    (gamma : typenv)
-    (subst_update : string -> Expr.t -> unit)
-    (target_vars : Expr.Set.t) : unit =
-  let cost = smt_cost_profile "model-lift" in
-  let () = cost "lift" "none" in
-  let () = reset_solver () in
-  let () = List.iter cmd model.sort_declarations in
-  let model_eval = (model_eval' !solver model.values).eval [] in
-
-  let get_val x =
-    try
-      let x = x |> sanitize_identifier |> atom in
-      model_eval x |> Option.some
-    with UnexpectedSolverResponse _ -> None
-  in
-
+let recover_scalar (gil_type : Type.t) (v : sexp) : Literal.t option =
   let recover_number (n : sexp) : float option =
     let bits (value : sexp) =
       match value with
@@ -5169,28 +5190,90 @@ let lift_model
     with Exit | Failure _ | Invalid_argument _ -> None
   in
 
+  match gil_type with
+  | NumberType ->
+      let+ n = recover_number v in
+      Literal.Num n
+  | IntType ->
+      let+ n = recover_int v in
+      Literal.Int n
+  | StringType ->
+      let+ bytes = recover_string v in
+      Literal.String bytes
+  | Utf16Type ->
+      let+ bytes = Utf16.recover v in
+      Literal.Utf16String (Utils.Utf16.of_canonical bytes)
+  | BooleanType -> (
+      match v with
+      | Atom "true" -> Some (Literal.Bool true)
+      | Atom "false" -> Some (Literal.Bool false)
+      | _ -> None)
+  | _ -> None
+
+(* Untyped variables hold GIL literals, possibly inside an extended literal.
+   Decode only concrete constructors. Never evaluate arbitrary model terms. *)
+let recover_wrapped (v : sexp) =
+  match v with
+  | List [ Atom "Bool"; x ] -> recover_scalar BooleanType x
+  | List [ Atom "Int"; x ] -> recover_scalar IntType x
+  | List [ Atom "Num"; x ] -> recover_scalar NumberType x
+  | List [ Atom "String"; x ] -> recover_scalar StringType x
+  | List [ Atom "Utf16String"; x ] -> recover_scalar Utf16Type x
+  | _ -> None
+
+let model_scalars model requested =
+  let decode symbol sort body =
+    let* name, typ = Option.join (StringMap.find_opt symbol model.variables) in
+    if not (SS.mem name requested) then None
+    else
+      let* body =
+        try Some (no_let body) with UnexpectedSolverResponse _ -> None
+      in
+      let+ value =
+        match (typ, body) with
+        | Some typ, _ -> recover_scalar typ body
+        | None, List [ Atom "Elem"; value ]
+          when sort = Ext_lit_operations.t_gil_ext_literal ->
+            recover_wrapped value
+        | None, _ when sort = t_gil_literal -> recover_wrapped body
+        | _ -> None
+      in
+      (name, value)
+  in
+  let collect bindings (definition : sexp) =
+    match definition with
+    | List [ Atom "define-fun"; Atom symbol; List []; sort; body ] -> (
+        match decode symbol sort body with
+        | Some (name, value) -> StringMap.add name value bindings
+        | None -> bindings)
+    | _ -> bindings
+  in
+  match model.values with
+  | List definitions -> List.fold_left collect StringMap.empty definitions
+  | Atom _ -> StringMap.empty
+
+let lift_model
+    (model : model)
+    (gamma : typenv)
+    (subst_update : string -> Expr.t -> unit)
+    (target_vars : Expr.Set.t) : unit =
+  let cost = smt_cost_profile "model-lift" in
+  let () = cost "lift" "none" in
+  let () = reset_solver () in
+  let () = List.iter cmd model.sort_declarations in
+  let model_eval = (model_eval' !solver model.values).eval [] in
+
+  let get_val x =
+    try
+      let x = x |> sanitize_identifier |> atom in
+      model_eval x |> Option.some
+    with UnexpectedSolverResponse _ -> None
+  in
+
   let lift_val (x : string) : Literal.t option =
     let* gil_type = Hashtbl.find_opt gamma x in
     let* v = get_val x in
-    match gil_type with
-    | NumberType ->
-        let+ n = recover_number v in
-        Literal.Num n
-    | IntType ->
-        let+ n = recover_int v in
-        Literal.Int n
-    | StringType ->
-        let+ bytes = recover_string v in
-        Literal.String bytes
-    | Utf16Type ->
-        let+ bytes = Utf16.recover v in
-        Literal.Utf16String (Utils.Utf16.of_canonical bytes)
-    | BooleanType -> (
-        match v with
-        | Atom "true" -> Some (Literal.Bool true)
-        | Atom "false" -> Some (Literal.Bool false)
-        | _ -> None)
-    | _ -> None
+    recover_scalar gil_type v
   in
 
   let () = L.verbose (fun m -> m "Inside lift_model") in

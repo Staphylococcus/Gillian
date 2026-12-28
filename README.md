@@ -112,5 +112,49 @@ See the [explicit-unfold controls](Gillian-JS/regressions/explicit-unfold-totali
 for examples of all four verdicts. Run the controls from the repository root with
 `dune exec GillianCore/test/run_tests.exe -- test "Total cases"`.
 
+### Reading a failed check's scalar bindings
+
+After total verification finishes, a client can inspect a counterexample
+without asking the solver for another model. Pass the original case slot
+and a set of GIL logical names to `Engine.Total_witness.project`.
+
+```ocaml
+let witness_for slot =
+  let requested = Utils.Containers.SS.of_list [ "#n"; "#x" ] in
+  Engine.Total_witness.project ~requested slot
+```
+
+An empty set disables projection. Only an `Unproved` case can return a
+witness. The witness carries the original case identity and the diagnostic
+of the same failed check. Selection never changes which failure Gillian
+reports. Keep both fields with the result of
+`Engine.Total_witness.bindings_to_yojson`, which encodes only the bindings.
+
+Each requested name appears once. Gillian reads concrete scalar definitions
+from that check's saved model, including scalars inside GIL literal
+constructors. A missing model, missing definition, ambiguous name, non-scalar
+value or term that requires solver evaluation yields `unavailable`. Gillian
+never fills gaps from another check. For example, a model that assigns
+negative zero to `#n` and omits `#x` gives this object.
+
+```json
+{
+  "#n": {"type": "number", "value": "8000000000000000"},
+  "#x": {"type": "unavailable"}
+}
+```
+
+| `type` | JSON `value` |
+| --- | --- |
+| `integer` | Decimal string of arbitrary length, with a leading minus for negative integers |
+| `number` | Exactly 16 lowercase hex digits, most significant first. Interpret the bits as IEEE 754 binary64, preserving both zeros, finite values, infinities and NaN. SMT treats NaN as one value. |
+| `boolean` | JSON `true` or `false` |
+| `bytes` | Array of integers from 0 to 255 for a GIL byte string |
+| `utf16` | Array of code units from 0 to 65535, including lone surrogates |
+| `unavailable` | No `value` field |
+
+Run `dune exec GillianCore/test/run_tests.exe -- test "Total witnesses"`
+to check selection, solver commands, failure ownership and JSON round trips.
+
 # License
 Gillian is licensed under the [BSD-3 License](https://choosealicense.com/licenses/bsd-3-clause/).
