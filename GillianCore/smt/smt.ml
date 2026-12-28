@@ -3435,12 +3435,16 @@ let seeded_model fs gamma =
   let literal_candidate () =
     (* This existing numeric search does not require a second counter or a
        UTF16 loop. Keep the content/rounded-length guard and passive raw upper
-       bounds unchanged. One complete candidate may succeed only through native
+       bounds unchanged. A complete candidate may succeed only through native
        validated SAT; guesses never become state facts. Closed UTF16 set
        comparisons also decline this optional search: even a numeric guess
        retains their complete encoding. Symbolic sets/lists remain eligible. *)
     let closed_utf16_set = List.for_all (function
       | Expr.Lit (Literal.Utf16String _) -> true | _ -> false) in
+    let number x = Hashtbl.find_opt gamma x = Some Type.NumberType in
+    let integral x =
+      number x && Expr.Set.mem (Expr.UnOp (IsInt, LVar x)) fs in
+    let remainders = ref [] in
     let contents =
       object
         inherit [_] Visitors.iter as super
@@ -3448,6 +3452,9 @@ let seeded_model fs gamma =
         method seen = seen
         method! visit_expr () e =
           (match e with
+          | BinOp (LVar x, FMod, LVar y)
+            when x <> y && integral x && integral y ->
+              remainders := (x,y) :: !remainders
           | BinOp (_, (Utf16Nth | Utf16CodeUnit | Utf16Cat | Utf16Less
                       | StrNth | StrCat | StrLess), _)
           | UnOp ((Utf16Len | Utf16Trim | Utf16ToNumber | NumberToUtf16
@@ -3467,7 +3474,6 @@ let seeded_model fs gamma =
           && Z.sign bound >= 0 -> ()
       | expression -> contents#visit_expr () expression) fs;
     if contents#seen then None else
-    let number x = Hashtbl.find_opt gamma x = Some Type.NumberType in
     let literal_values = Expr.Set.fold (fun e acc -> match e with
       | BinOp (LVar x, (Equal | ValueEqual), Lit (Num value))
       | BinOp (Lit (Num value), (Equal | ValueEqual), LVar x)
@@ -3498,7 +3504,10 @@ let seeded_model fs gamma =
       let guess = root_guess x in
       if number x && guess > 0. && not (List.mem_assoc x acc)
       then (x,guess)::acc else acc) vars literal_values in
-    if List.length initial = List.length literal_values then None else
+    (* Two negative lower bounds can supply both operands during propagation
+       even when there is no positive root for the ordinary search. *)
+    let rooted = List.length initial > List.length literal_values in
+    if not rooted && !remainders = [] then None else
     let value guesses = function
       | Expr.LVar x -> List.assoc_opt x guesses
       | Lit (Num n) -> Some n
@@ -3531,9 +3540,27 @@ let seeded_model fs gamma =
       if remaining = 0 then guesses
       else propagate (remaining-1) (step guesses) in
     let guesses = propagate (SS.cardinal vars) initial in
-    let query = List.fold_left (fun acc (x,n) -> Expr.Set.add
-      (Expr.BinOp (LVar x,ValueEqual,Expr.num n)) acc) fs guesses in
-    try_seed query
+    let attempt bindings =
+      let query = List.fold_left (fun acc (x,n) -> Expr.Set.add
+        (Expr.BinOp (LVar x,ValueEqual,Expr.num n)) acc) fs bindings in
+      try_seed query in
+    (* An exact multiple can hide a sign counterexample (including -0).
+       Pick at most one successor, regardless of divisor sign. Host arithmetic
+       only selects a guess. Rebuild from fs so no original binding is lost
+       and the first trial's dividend pin cannot leak into the second. *)
+    let safe n = Float.is_integer n && abs_float n <= 9007199254740991. in
+    let adjacent = List.find_map (fun (x,y) ->
+      let* a = List.assoc_opt x guesses in
+      let* b = List.assoc_opt y guesses in
+      if not (List.mem_assoc x literal_values)
+         && safe a && safe b && abs_float b > 1.
+         && safe (a +. 1.) && mod_float a b = 0.
+      then Some ((x,a +. 1.) :: List.remove_assoc x guesses)
+      else None) !remainders in
+    if not rooted && Option.is_none adjacent then None else
+    match attempt guesses with
+    | Some _ as witness -> witness
+    | None -> Option.bind adjacent attempt
   in
   let length_pair number string =
     (* Entailment may leave the linked Number wrapped rather than retaining

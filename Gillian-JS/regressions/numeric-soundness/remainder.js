@@ -28,6 +28,22 @@ function negativeRemainder(x, y) { return x % y; }
 */
 function wrongSign(x, y) { return x % y; }
 
+/** @id integerWrongSign
+ @pre (x v== #x) * (y v== #y) * types(#x : Num, #y : Num) *
+      (is-int #x) * (is-int #y) * (-8 <=# #x) * (#x <# 0) *
+      (1 <# #y) * (#y <=# 4)
+ @post (0 <=# ret)
+*/
+function integerWrongSign(x, y) { return x % y; }
+
+/** @id integerExactMultiple
+ @pre (x v== #x) * (y v== #y) * types(#x : Num, #y : Num) *
+      (is-int #x) * (is-int #y) * (-8 <=# #x) * (#x <# -7) *
+      (1 <# #y) * (#y <=# 2)
+ @post (0 <=# ret) * (ret v== -0.0)
+*/
+function integerExactMultiple(x, y) { return x % y; }
+
 /** @id wrongZero
  @pre (x v== #x) * types(#x : Num) * (is-int #x) * (#x <# 0)
  @post (ret v== 0)

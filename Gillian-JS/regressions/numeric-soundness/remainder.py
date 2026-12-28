@@ -48,6 +48,8 @@ if __name__ == "__main__":
     verify(exe, "fractional")
     verify(exe, "negativeRemainder")
     verify(exe, "wrongSign", POST)
+    verify(exe, "integerWrongSign", POST)
+    verify(exe, "integerExactMultiple")
     verify(exe, "wrongZero", POST)
     verify(exe, "zeroDivisor")
     verify(exe, "zeroDivisor", "Terminated with flag error instead of normal",
