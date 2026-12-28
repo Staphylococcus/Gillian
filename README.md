@@ -156,9 +156,22 @@ The matcher prefers a direct binding over solving an arithmetic expression
 backwards, since floating-point operations can round. It also retains the
 previous order, which tries exact constraints first, when that order yields
 a different plan. This can recover the other sign of zero even when an
-alias or a negated comparison distinguishes it. Both plans check every
-assertion. The matcher tries these two orders for the whole case and can
-miss a solution when independent witnesses need different orders.
+alias or a negated comparison distinguishes it.
+
+If neither order proves a total postcondition, Gillian can choose different
+orders for independent witnesses. For example, with `ret` equal to `+0.0`,
+the following assertions need `#x` from subtraction and `#y` directly
+from `0.1`. Subtracting `1.0` from `1.1` would round to a different value.
+
+```text
+(ret == #x) * (0.0 v== -0.0 - #x) * (0.1 == #y) * (#y + 1.0 v== 1.1)
+```
+
+Bindings that depend on each other share one order. Each attempt starts
+from the same final state and checks the full postcondition, including
+comparisons across groups. Gillian tries up to 32 additional orders per
+final state, one at a time. If alternatives remain at the limit, the
+case receives `unknown` unless another check definitively fails.
 
 In total verification, a lemma application or predicate unfold can supply
 the first usable binding for a postcondition. For example, `ret i< #w`

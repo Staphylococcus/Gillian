@@ -840,38 +840,38 @@ let build_mp (cases : (step list * label option * post option) list) : t =
   | [] -> of_step_list [ (Asrt.Pure Expr.false_, []) ]
   | a :: r -> List.fold_left add_linear_mp a r
 
-let init
+let plan_cases
     ?(use_params : bool option)
     (known_matchables : KB.t)
     (params : KB.t)
     (preds : (string, int list) Hashtbl.t)
-    (asrts_posts :
-      (Asrt.t * ((string * SS.t) option * (Flag.t * Asrt.t list) option)) list)
-    : (t, Asrt.atom list list) result =
+    (asrts_posts : (Asrt.t * (label option * post option)) list) =
   let known_matchables =
     match use_params with
     | None -> known_matchables
     | Some _ -> KB.union known_matchables params
   in
 
+  List.map
+    (fun (asrt, (lab, posts)) ->
+      let existentials =
+        Option.fold
+          ~some:(fun (_, names) ->
+            SS.fold (fun x kb -> KB.add (Expr.LVar x) kb) names KB.empty)
+          ~none:KB.empty lab
+      in
+      L.verbose (fun m -> m "Known matchables: %a\n" kb_pp known_matchables);
+      L.verbose (fun m -> m "Existentials: %a\n" kb_pp existentials);
+      let kb = KB.union known_matchables existentials in
+      (kb, lab, posts, case_plans ~preds kb asrt))
+    asrts_posts
+
+let combine_cases cases =
   let mps =
     List.concat_map
-      (fun (asrt, (lab, posts)) ->
-        let existentials =
-          Option.fold
-            ~some:(fun (_, existentials) ->
-              let existentials =
-                List.map (fun x -> Expr.LVar x) (SS.elements existentials)
-              in
-              KB.of_list existentials)
-            ~none:KB.empty lab
-        in
-        L.verbose (fun m -> m "Known matchables: %a\n" kb_pp known_matchables);
-        L.verbose (fun m -> m "Existentials: %a\n" kb_pp existentials);
-        let known_matchables = KB.union known_matchables existentials in
-        case_plans ~preds known_matchables asrt
-        |> List.map (fun plan -> (plan, lab, posts)))
-      asrts_posts
+      (fun (_, lab, posts, plans) ->
+        List.map (fun plan -> (plan, lab, posts)) plans)
+      cases
   in
   let successes, errors =
     List.partition_map
@@ -884,6 +884,91 @@ let init
   match (successes, errors) with
   | _, _ :: _ -> Error errors
   | successes, [] -> Ok (build_mp successes)
+
+let init ?use_params known params preds posts =
+  combine_cases (plan_cases ?use_params known params preds posts)
+
+let unknown_lvars kb atom =
+  SS.filter (fun x -> not (KB.mem (LVar x) kb)) (Asrt.lvars [ atom ])
+
+(* A binding and the inputs it learns from must use a consistent order,
+   including chains of aliases. Already known inputs (such as ret) don't
+   connect witnesses. Checks that learn nothing still run in every plan. *)
+let witness_groups kb direct exact =
+  let bindings steps =
+    List.fold_left
+      (fun map (_, outs) ->
+        List.fold_left (fun map (x, v) -> Expr.Map.add x v map) map outs)
+      Expr.Map.empty steps
+  in
+  let primary, secondary = (bindings direct, bindings exact) in
+  let differs x =
+    let var = Expr.LVar x in
+    match (Expr.Map.find_opt var primary, Expr.Map.find_opt var secondary) with
+    | Some a, Some b -> not (Expr.equal a b)
+    | _ -> false
+  in
+  let add groups = function
+    | _, [] -> groups
+    | atom, _ ->
+        let names = unknown_lvars kb atom in
+        if SS.is_empty names then groups
+        else
+          let joined, rest =
+            List.partition (fun g -> not (SS.disjoint names g)) groups
+          in
+          List.fold_left SS.union names joined :: rest
+  in
+  List.fold_left add (List.fold_left add [] direct) exact
+  |> List.filter (SS.exists differs)
+
+(* Enumerate only mixed orders. Both uniform orders are already in the
+   original plan. Build one candidate at a time, never a product tree. *)
+let mixed_orders groups =
+  let rec choices selected has_direct = function
+    | [] when has_direct && not (SS.is_empty selected) -> Seq.return selected
+    | [] -> Seq.empty
+    | group :: rest ->
+        fun () ->
+          Seq.append (choices selected true rest)
+            (choices (SS.union group selected) has_direct rest) ()
+  in
+  choices SS.empty false groups
+
+let mixed_plans preds (kb, label, post, plans) =
+  match plans with
+  | [ Ok direct; Ok exact ] ->
+      witness_groups kb direct exact |> mixed_orders
+      |> Seq.map (fun selected () ->
+             (* Partition the same atoms in both orders. Keep domain checks
+                and cross-group comparisons after their inputs and recompute
+                the bindings for the resulting order. *)
+             let use_exact = function
+               | (Asrt.Pure _ as atom), _ ->
+                   let vars = unknown_lvars kb atom in
+                   not (SS.is_empty vars) && SS.subset vars selected
+               | _ -> false
+             in
+             let steps =
+               List.filter use_exact exact
+               @ List.filter (fun step -> not (use_exact step)) direct
+             in
+             match plan_atoms ~prefer_direct:false ~preds kb (List.map fst steps) with
+             | Ok steps -> of_step_list ?post ?label steps
+             | Error _ -> Totality.unsupported "Cannot plan mixed witness bindings.")
+  | _ -> Seq.empty
+
+type post_plans = { initial : t; alternatives : (unit -> t) Seq.t }
+
+let init_post known preds posts =
+  let cases = plan_cases known KB.empty preds posts in
+  Result.map
+    (fun initial ->
+      let alternatives =
+        List.to_seq cases |> Seq.flat_map (mixed_plans preds)
+      in
+      { initial; alternatives })
+    (combine_cases cases)
 
 let pp ft mp =
   let open Fmt in
