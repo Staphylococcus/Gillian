@@ -873,9 +873,9 @@ let pp ft mp =
   in
   aux ~prefix:"" mp
 
-(* Label completion also runs on calls without use_subst. Never let it
-   turn a post-only witness into the caller's same-named logical variable.
-   Unused declarations remain legal for definedness checks on arguments. *)
+(* Label completion runs during proof and at calls, even without use_subst.
+   Only inputs may fix a postcondition variable. Keep unused declarations
+   so calls can still supply them and check argument definedness. *)
 let summary_label (case : Spec.st) =
   match Spec.label_vars_to_set case.ss_label with
   | Some (name, declared) when !Config.Verification.total ->

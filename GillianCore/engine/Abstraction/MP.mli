@@ -81,6 +81,10 @@ val init :
   (Asrt.t * ((string * SS.t) option * (Flag.t * Asrt.t list) option)) list ->
   (t, Asrt.t list) result
 
+(** Use the same input witnesses when proving a case and calling it.
+    Post-only variables stay local to the postcondition in total mode. *)
+val summary_label : Spec.st -> label option
+
 val init_prog :
   ?preds_tbl:(string, pred) Hashtbl.t ->
   ?selected_total_procs:SS.t ->

@@ -523,7 +523,7 @@ struct
           (if !Config.Verification.total then sspec.ss_variant else None)
         ~init_data spec_name preds pred_ins name params id sspec.ss_pre
         sspec.ss_posts (Some sspec.ss_flag)
-        (Spec.label_vars_to_set sspec.ss_label)
+        (MP.summary_label sspec)
         sspec.ss_to_verify
     in
     let sspec' =

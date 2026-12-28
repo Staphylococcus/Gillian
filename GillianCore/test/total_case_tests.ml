@@ -1341,6 +1341,20 @@ let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ( "label keeps a post-only witness local during verification",
+        check_call
+          {|
+spec answer() <chosen: #w> [[ emp ]] [[ (ret == #w) ]] normal
+proc answer() { ret := 0i; return };
+|}
+          `Valid );
+      ( "label retains a precondition witness during verification",
+        check_call
+          {|
+spec answer(y) <chosen: #w> [[ (y v== #w) * types(#w : Int) ]] [[ (ret == #w) ]] normal
+proc answer(y) { ret := 0i; return };
+|}
+          `Wrong );
       ( "no substitution keeps a post-only witness local",
         omitted_witness "" `Mismatch );
       ( "partial substitution keeps a post-only witness local",
