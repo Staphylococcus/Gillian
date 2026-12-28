@@ -30,6 +30,7 @@ type check = private {
 
 type slot = private {
   identity : identity;
+  inputs : SS.t;
   skipped : bool;
   mutable checks : check list;
   mutable preparation_errors : string list;
@@ -61,6 +62,10 @@ val select : ('a, int) Prog.t -> SS.t * SS.t
     their owners. Only [slots] exposes the source-level view. *)
 val expand :
   t option -> kind -> string -> (int -> 'a -> 'b list) -> 'a list -> 'b list
+
+(** Free variables of the original precondition and implicit lemma inputs. Every
+    expansion shares these inputs, regardless of their spelling. *)
+val inputs : t -> kind -> string -> int -> SS.t
 
 val preparation_error : t option -> kind -> string -> int -> string -> unit
 

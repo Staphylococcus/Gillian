@@ -44,6 +44,12 @@ slot. An interrupted run supplies no proof, even for an earlier successful slot.
 | `Unknown reason` | A check remains incomplete, the verifier skipped it, or required support is missing. |
 | `Proved` | All feasible checks succeed and every required supporting proof holds. |
 
+Each original case fixes its free precondition variables and any implicit
+lemma parameters before unfolding. Every expansion keeps those inputs
+through normalization and postcondition matching, even for names such as
+`#lvar_0`. A variable that occurs only in a postcondition can still take
+a value during matching.
+
 The normalizer substitutes predicate arguments simultaneously. For example,
 in a call `P(y, true)` to `P(x : Int, y : Bool)`, the integer constraint
 applies to the caller's `y`. The parser gives each `_` a distinct name

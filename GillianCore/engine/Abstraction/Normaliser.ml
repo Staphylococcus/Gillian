@@ -865,8 +865,9 @@ module Make (SPState : PState.S) = struct
        equality would make a binding to NaN contradict itself. *)
     List.map (fun (e, le) -> Expr.BinOp (e, ValueEqual, le)) subst_lvs'
 
-  let normalise_a_bit (a : Asrt.t) =
-    let a = Reduction.reduce_assertion a in
+  let normalise_a_bit ~inputs (a : Asrt.t) =
+    let a = Reduction.reduce_assertion ~protected:inputs a in
+    let is_input x = is_spec_var_name x || SS.mem x inputs in
     let subst = SESubst.init [] in
 
     (* Numeric equality relates opposite signed zeros. Only value equality
@@ -874,10 +875,10 @@ module Make (SPState : PState.S) = struct
     let find_spec_var_eqs (a : Asrt.atom) =
       match a with
       | Pure (BinOp (LVar x, ValueEqual, LVar y))
-        when is_spec_var_name x && not (is_spec_var_name y) ->
+        when is_input x && not (is_input y) ->
           SESubst.put subst (LVar y) (LVar x)
       | Pure (BinOp (LVar x, ValueEqual, LVar y))
-        when is_spec_var_name y && not (is_spec_var_name x) ->
+        when is_input y && not (is_input x) ->
           SESubst.put subst (LVar x) (LVar y)
       | _ -> ()
     in
@@ -886,6 +887,7 @@ module Make (SPState : PState.S) = struct
 
   (** Given an assertion creates a symbolic state and a substitution *)
   let normalise_assertion
+      ?(inputs = SS.empty)
       ?(on_infeasible = fun _ -> ())
       ?(on_loss = fun _ -> ())
       ~(pred_defs : MP.preds_tbl_t)
@@ -912,8 +914,8 @@ module Make (SPState : PState.S) = struct
          state original));
     let a = List.filter (fun a -> Option.is_none (Asrt.as_definedness a)) a in
     let a = normalisation_phase "initial_reduction" (List.length a) (fun () ->
-      normalise_a_bit a) in
-    let svars = SS.filter is_spec_var_name (Asrt.lvars a) in
+      normalise_a_bit ~inputs a) in
+    let svars = SS.union inputs (SS.filter is_spec_var_name (Asrt.lvars a)) in
     L.verbose (fun m ->
         m "@[<v 2>Normalising assertion:@ %a@]@ svars: @[<h>%a@]" Asrt.pp a
           (Fmt.iter ~sep:Fmt.comma SS.iter Fmt.string)

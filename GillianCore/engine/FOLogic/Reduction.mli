@@ -80,10 +80,12 @@ val filter_map_pfs_with_live_reduction :
   ?matching:bool -> Type_env.t -> PFS.t ->
   (formula_filter_ops -> Expr.t -> [ `Stop | `Replace of Expr.t | `Filter ]) -> bool
 
-(** [reduce_assertion ?matching ?pfs ?gamma a] reduces the assertion [a] given
-    (optional) pure formulae [pfs] and typing environment [gamma]. The
+(** [reduce_assertion ?protected ?matching ?pfs ?gamma a] reduces the assertion [a] given
+    (optional) pure formulae [pfs] and typing environment [gamma].
+    Preserve equalities constraining [protected] inputs. The
     [matching] flag should not be used by Gillian instantiation developers. *)
 val reduce_assertion :
+  ?protected:Utils.Containers.SS.t ->
   ?matching:bool ->
   ?pfs:PFS.t ->
   ?gamma:Type_env.t ->

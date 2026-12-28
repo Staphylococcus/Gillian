@@ -187,6 +187,14 @@ struct
       (t option * (Asrt.t located * Asrt.t located list
         * Spec.verifier_scope_binding option) option) list =
     let kind = if Option.is_none flag then Total_cases.Lemma else Procedure in
+    (* Fix the same inputs during normalization, post reduction and matching.
+       Predicate locals introduced by expansion are not caller inputs. *)
+    let inputs =
+      match cases with
+      | Some inventory -> Total_cases.inputs inventory kind name id
+      | None when !Config.Verification.total -> Asrt.lvars (fst pre)
+      | None -> SS.empty
+    in
     let test_of_normalised_state id' (ss_pre, subst) =
       (* Freeze the entry measure using the same normalization as the
          precondition, before clearing the lemma's parameter store. *)
@@ -205,10 +213,8 @@ struct
       (* Step 2 - spec_vars = lvars(pre)\dom(subst) -U- alocs(range(subst)) *)
       let lvars =
         SS.fold
-          (fun x acc ->
-            if Names.is_spec_var_name x then Expr.Set.add (Expr.LVar x) acc
-            else acc)
-          (Asrt.lvars (fst pre))
+          (fun x acc -> Expr.Set.add (Expr.LVar x) acc)
+          (SS.union inputs (SS.filter Names.is_spec_var_name (Asrt.lvars (fst pre))))
           Expr.Set.empty
       in
       let subst_dom = SSubst.domain subst None in
@@ -285,7 +291,7 @@ struct
         List.filter_map
           (fun (p, loc) ->
             let substituted = SSubst.substitute_asrt subst ~partial:true p in
-            let reduced = Reduction.reduce_assertion substituted in
+            let reduced = Reduction.reduce_assertion ~protected:inputs substituted in
             if Simplifications.admissible_assertion reduced then
               Some (reduced, loc)
             else None)
@@ -451,7 +457,7 @@ struct
     let infeasible = ref None in
     let normalized =
       preparing cases kind name id (snd pre) (fun () ->
-          Normaliser.normalise_assertion ~init_data ~pred_defs:preds
+          Normaliser.normalise_assertion ~inputs ~init_data ~pred_defs:preds
             ~on_infeasible:(fun reason -> infeasible := Some reason)
             ~on_loss:(Total_cases.preparation_error cases kind name id)
             ~pvars:(SS.of_list params) (fst pre))

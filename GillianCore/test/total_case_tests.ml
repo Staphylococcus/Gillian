@@ -1115,10 +1115,134 @@ let wildcard_expression () =
         "avoid capturing an anonymous input" true (x <> "#lvar_0")
   | _ -> Alcotest.fail "expected quantified expression"
 
+let rigid_identity ~unfold ~correct () =
+  with_total [ "answer"; "identity" ] @@ fun () ->
+  let slots, result =
+    run ~unfold
+      (program
+         (Fmt.str
+            {|
+spec identity(y)
+[[ (y v== #lvar_0) * types(#lvar_0 : Int) ]] [[ (ret == #lvar_0) ]] normal
+proc identity(y) { ret := %s; return };
+spec answer()
+[[ emp ]] [[ (ret == 1i) ]] normal
+proc answer() { ret := "identity"(1i); return };
+|}
+            (if correct then "y" else "0i")))
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Proved; Proved ], Ok () when correct -> ()
+  | [ Unknown _; Unproved f ], Error _ when not correct ->
+      Alcotest.(check string)
+        "helper postcondition" "Couldn't satisfy postcondition" f.diagnostic.msg
+  | _ -> Alcotest.fail "caller must depend on the original input value"
+
+let rigid_lemma ~unfold ~correct () =
+  with_total ~lemmas:[ "L" ] [ "answer" ] @@ fun () ->
+  let slots, result =
+    run ~unfold
+      (program
+         (Fmt.str
+            {|
+lemma L(lvar_0)
+[[ types(lvar_0 : Int) ]] [[ (#lvar_0 == %s) ]] [* *]
+|}
+            (if correct then "#lvar_0" else "0i")
+         ^ answer))
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Proved; Proved ], Ok () when correct -> ()
+  | [ Proved; Unproved _ ], Error _ when not correct -> ()
+  | _ -> Alcotest.fail "implicit lemma input changed during matching"
+
+let rigid_constraint ~unfold () =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result =
+    run ~unfold
+      (program
+         {|
+spec answer(y)
+[[ (y v== #lvar_x) * types(#lvar_x : Int) ]] [[ (#lvar_x == 0i) ]] normal
+proc answer(y) { ret := 0i; return };
+|})
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Unproved _ ], Error _ -> ()
+  | _ -> Alcotest.fail "postcondition constrained a previously arbitrary input"
+
+let input_scope () =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         {|
+spec answer(y)
+[[ (y v== #lvar_x) * types(#lvar_x : Int) * (#lvar_x == 0i) ]] [[ (ret == #lvar_x) ]] normal;
+[[ (y == 1i) ]] [[ (ret == #lvar_x) ]] normal
+proc answer(y) { ret := y; return };
+|})
+  in
+  expect_success result;
+  match List.map Cases.verdict slots with
+  | [ Proved; Proved ] -> ()
+  | _ -> Alcotest.fail "only names bound in this precondition are inputs"
+
+let expanded_inputs () =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         {|
+pure pred Choice(x : Int) : (x == 0i), (x == 1i);
+spec answer(y)
+[[ (y v== #lvar_0) * Choice(#lvar_0) ]] [[ (ret == #lvar_0) ]] normal
+proc answer(y) { ret := 0i; return };
+|})
+  in
+  match (slots, result) with
+  | [ ({ checks = [ _; _ ]; _ } as slot) ], Error (AnalysisFailures _) -> (
+      match Cases.verdict slot with
+      | Unproved _ -> ()
+      | _ -> Alcotest.fail "lost a failing expansion")
+  | _ -> Alcotest.fail "expected two expansions of the same input"
+
+let unused_predicate_input () =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         {|
+pure pred Ignore(x) : emp;
+spec answer(y)
+[[ (y == 0i) * Ignore(#lvar_0) ]] [[ (#lvar_0 == 1i) ]] normal
+proc answer(y) { ret := y; return };
+|})
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Unproved _ ], Error (AnalysisFailures _) -> ()
+  | _ ->
+      Alcotest.fail "unfolding forgot the input of an unused predicate argument"
+
 let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ("all expansions share the original input", expanded_inputs);
+      ("unused predicate argument stays fixed", unused_predicate_input);
+      ( "invalid identity blocks caller",
+        rigid_identity ~unfold:true ~correct:false );
+      ( "invalid folded identity blocks caller",
+        rigid_identity ~unfold:false ~correct:false );
+      ( "valid identity supports caller",
+        rigid_identity ~unfold:true ~correct:true );
+      ("implicit lemma input is fixed", rigid_lemma ~unfold:true ~correct:false);
+      ( "implicit folded lemma input is fixed",
+        rigid_lemma ~unfold:false ~correct:false );
+      ("valid lemma keeps its input", rigid_lemma ~unfold:true ~correct:true);
+      ("post reduction preserves input", rigid_constraint ~unfold:true);
+      ("folded post reduction preserves input", rigid_constraint ~unfold:false);
+      ("only precondition bindings are inputs", input_scope);
       ("anonymous variables without source positions", wildcard_expression);
       ("wildcards after an explicit name", wildcard false);
       ("wildcards before an explicit name", wildcard true);

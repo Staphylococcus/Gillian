@@ -30,6 +30,7 @@ type check = {
 
 type slot = {
   identity : identity;
+  inputs : SS.t;
   skipped : bool;
   mutable checks : check list;
   mutable preparation_errors : string list;
@@ -68,21 +69,22 @@ let select prog = Preparation_provenance.exclude_names (requested prog)
 let create prog : t =
   let procedures, lemmas = requested prog in
   let targets = Hashtbl.create 16 in
-  let add kind name skipped =
+  let add kind name cases =
     let excluded = SS.mem name !Config.Verification.things_to_exclude in
     let original =
       Array.of_list
         (List.mapi
-           (fun index skipped ->
+           (fun index (inputs, skipped) ->
              {
                identity = { kind; name; index };
+               inputs;
                skipped = skipped || excluded;
                checks = [];
                preparation_errors = [];
                pending = 1;
                infeasible = None;
              })
-           skipped)
+           cases)
     in
     (* Type elaboration preserves order. With no unfolding the map is identity. *)
     Hashtbl.add targets (kind, name)
@@ -102,14 +104,22 @@ let create prog : t =
           add Procedure name
             (List.map
                (fun (s : Spec.st) ->
-                 not (spec.spec_to_verify && s.ss_to_verify))
+                 ( Asrt.lvars (fst s.ss_pre),
+                   not (spec.spec_to_verify && s.ss_to_verify) ))
                spec.spec_sspecs))
     procedures;
   SS.iter
     (fun name ->
       let lemma = Prog.get_lemma_exn prog name in
+      let params =
+        SS.of_list (List.map Names.make_svar_name lemma.lemma_params)
+      in
       add Lemma name
-        (List.map (fun _ -> Option.is_none lemma.lemma_proof) lemma.lemma_specs))
+        (List.map
+           (fun (s : Lemma.spec) ->
+             ( SS.union params (Asrt.lvars (fst s.lemma_hyp)),
+               Option.is_none lemma.lemma_proof ))
+           lemma.lemma_specs))
     lemmas;
   { targets; reserved = Prog.internal_lvars prog }
 
@@ -239,6 +249,8 @@ let expand (cases : t option) kind name f inputs =
 
 let lookup (t : t) kind name index =
   (Hashtbl.find t.targets (kind, name)).expanded.(index)
+
+let inputs t kind name index = (lookup t kind name index).slot.inputs
 
 let preparation_error cases kind name index reason =
   Option.iter
