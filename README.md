@@ -48,8 +48,9 @@ Each original case fixes its free precondition variables and any implicit
 lemma parameters before unfolding. Every expansion keeps those inputs
 through normalization and postcondition matching, even for names such as
 `#lvar_0` and `#loc_0`. Lemma applications and explicit unfolds require
-fresh, distinct output names. This protects both the current proof and
-any suspended caller.
+fresh, distinct output names. Before evaluating the arguments, the verifier
+checks the outputs against every free logical variable in those arguments,
+the current proof state and any suspended caller.
 
 A variable that occurs only in a postcondition can take a value during
 matching. A caller cannot choose that value through `use_subst`. In total

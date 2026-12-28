@@ -1038,7 +1038,13 @@ module Make (State : SState.S) :
     if not (SS.is_empty (SS.inter state_lvars targets)) then
       Totality.unsupported (kind ^ " binders must be fresh.")
 
-  let proof_names state = SS.union (get_lvars state) (get_spec_vars state)
+  (* An argument can introduce a free variable that is absent from the
+     state. Collect it before evaluation can simplify the expression away. *)
+  let proof_names ?(args = []) state =
+    List.fold_left
+      (fun names arg -> SS.union names (Expr.lvars arg))
+      (SS.union (get_lvars state) (get_spec_vars state))
+      args
 
   (** Evaluation of logic commands
 
@@ -1138,7 +1144,8 @@ module Make (State : SState.S) :
           (if !Config.Verification.total then
              Option.iter
                (fun bindings ->
-                 check_binders "unfold" (proof_names astate) (List.map fst bindings))
+                 check_binders "unfold" (proof_names ~args:les astate)
+                   (List.map fst bindings))
                additional_bindings);
           (* Unfolding predicate with name [pname] and arguments [les].
              [additional_bindings] is the set set of additional bindings that may be learned when unfolding,
@@ -1440,7 +1447,7 @@ module Make (State : SState.S) :
           if not (List.for_all Names.is_lvar_name binders) then
             failwith "Binding of pure variables in lemma application.";
           if !Config.Verification.total && binders <> [] then
-            check_binders "lemma application" (proof_names astate) binders;
+            check_binders "lemma application" (proof_names ~args astate) binders;
           let lemma =
             match MP.get_lemma prog lname with
             | Error _ -> Fmt.failwith "Lemma %s does not exist" lname

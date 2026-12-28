@@ -1370,10 +1370,71 @@ proc answer() { ret := 0.1; return };
        constraint_)
     expected
 
+let lemma_argument ~nested ~unfold target expected () =
+  with_total ~lemmas:[ "Pick" ] [ "answer"; "caller" ] @@ fun () ->
+  let lemma, args =
+    if nested then ("Pick(a) [[ emp ]] [[ (#neg v== #a) ]]", "(#w v== y)")
+    else ("Pick(a,b) [[ emp ]] [[ (#neg v== (#a v== #b)) ]]", "y, #w")
+  in
+  let slots, result =
+    run ~unfold
+      (program
+         (Fmt.str
+            {|
+lemma %s [existentials: #neg] [* *]
+spec answer(y) [[ (y v== #y) * types(#y : Bool) ]] [[ (ret v== %s) ]] normal
+proc answer(y) { apply Pick(%s) [bind: %s]; ret := y; return };
+spec caller() [[ emp ]] [[ (ret v== %s) ]] normal
+proc caller() { ret := "answer"(false); return };
+|}
+            lemma
+            (if expected = `Valid then "#y" else "true")
+            args target
+            (if expected = `Valid then "false" else "true")))
+  in
+  match (expected, List.map Cases.verdict slots, result) with
+  | `Capture, [ Unknown why; Unknown _; Proved ], Error (OperationError _) ->
+      Alcotest.(check string)
+        "reject the output before applying the lemma"
+        "Unsupported totality proof: lemma application binders must be fresh."
+        why
+  | `Wrong, [ Unproved failure; Unknown _; Proved ], Error (OperationError _) ->
+      Alcotest.(check string)
+        "a fresh binder exposes the false postcondition"
+        "Couldn't satisfy postcondition" failure.diagnostic.msg
+  | `Valid, [ Proved; Proved; Proved ], Ok () -> ()
+  | _, _, Error error -> Alcotest.failf "%a" Gillian_result.Error.pp error
+  | _ -> Alcotest.fail "lemma argument capture changed the caller's verdict"
+
+let unfold_argument target expected =
+  check_call
+    (Fmt.str
+       {|
+pure nounfold pred P(a : Bool) : (#neg v== a);
+spec answer() [[ P(true) ]] [[ (ret v== true) ]] normal
+proc answer() { unfold P((#w v== #w)) [bind: (%s := #neg)]; ret := true; return };
+|}
+       target)
+    expected
+
 let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ( "lemma output cannot capture a new argument",
+        lemma_argument ~nested:false ~unfold:true "#w" `Capture );
+      ( "lemma output cannot capture a nested argument",
+        lemma_argument ~nested:true ~unfold:true "#w" `Capture );
+      ( "nested argument stays fresh without unfolding",
+        lemma_argument ~nested:true ~unfold:false "#w" `Capture );
+      ( "fresh output leaves the false caller unsupported",
+        lemma_argument ~nested:false ~unfold:true "#fresh" `Wrong );
+      ( "fresh output preserves the true caller proof",
+        lemma_argument ~nested:true ~unfold:true "#fresh" `Valid );
+      ( "check unfold arguments before reduction",
+        unfold_argument "#w" `Unsupported );
+      ( "fresh unfold target accepts a reducible argument",
+        unfold_argument "#fresh" `Valid );
       ( "negated exact comparison can require the original arithmetic witness",
         check_call
           {|
