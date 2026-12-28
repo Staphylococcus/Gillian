@@ -1029,6 +1029,17 @@ module Make (State : SState.S) :
         List.map Result.ok states)
       (Res_list.return astate) frames
 
+  (* An output witness must not constrain the incoming proof state, including
+     inputs that simplification removed and pins from suspended callers. *)
+  let check_binders kind state_lvars binders =
+    let targets = SS.of_list binders in
+    if List.length binders <> SS.cardinal targets then
+      Totality.unsupported ("duplicate " ^ kind ^ " binders.");
+    if not (SS.is_empty (SS.inter state_lvars targets)) then
+      Totality.unsupported (kind ^ " binders must be fresh.")
+
+  let proof_names state = SS.union (get_lvars state) (get_spec_vars state)
+
   (** Evaluation of logic commands
 
       @param prog GIL program
@@ -1124,7 +1135,12 @@ module Make (State : SState.S) :
           in
           result
       | Unfold (pname, les, additional_bindings, b) ->
-          (* Unfoldig predicate with name [pname] and arguments [les].
+          (if !Config.Verification.total then
+             Option.iter
+               (fun bindings ->
+                 check_binders "unfold" (proof_names astate) (List.map fst bindings))
+               additional_bindings);
+          (* Unfolding predicate with name [pname] and arguments [les].
              [additional_bindings] is the set set of additional bindings that may be learned when unfolding,
              and [b] says if the predicate should be unfolded entirely (up to 10 times, otherwise failure) *)
           (* 1) We retrieve the definition of the predicate to unfold and make sure
@@ -1213,15 +1229,11 @@ module Make (State : SState.S) :
              callers/loop frames; keep that separate from this fragment. *)
           let state_lvars =
             if !Config.Verification.total then
-              SS.union (get_lvars astate) (get_spec_vars astate)
+              proof_names astate
             else State.get_lvars astate.state
           in
           if !Config.Verification.total then (
-            if List.length binders <> SS.cardinal (SS.of_list binders) then
-              Totality.unsupported "duplicate separation assertion binders.";
-            if not (SS.is_empty (SS.inter state_lvars (SS.of_list binders)))
-            then
-              Totality.unsupported "separation assertion binders must be fresh.";
+            check_binders "separation assertion" state_lvars binders;
             if
               List.exists
                 (function
@@ -1427,6 +1439,8 @@ module Make (State : SState.S) :
             ~induction:prog.lemma_induction prog.prog lname;
           if not (List.for_all Names.is_lvar_name binders) then
             failwith "Binding of pure variables in lemma application.";
+          if !Config.Verification.total && binders <> [] then
+            check_binders "lemma application" (proof_names astate) binders;
           let lemma =
             match MP.get_lemma prog lname with
             | Error _ -> Fmt.failwith "Lemma %s does not exist" lname
@@ -1527,14 +1541,52 @@ module Make (State : SState.S) :
        with _ -> ());
       Printexc.raise_with_backtrace exn backtrace
 
+  (* A call's substitution belongs only to the named case. Unlabelled
+     alternatives may use the very same names as post-only witnesses. *)
+  let call_plan (spec : MP.spec) subst =
+    match subst with
+    | Some (label, bindings) when !Config.Verification.total ->
+        let names = SS.of_list (List.map fst bindings) in
+        if SS.cardinal names <> List.length bindings then
+          Totality.unsupported "duplicate summary substitution bindings.";
+        List.iter
+          (fun (case : Spec.st) ->
+            match case.ss_label with
+            | Some (name, _) when String.equal name label ->
+                let outside_pre = SS.diff names (Asrt.lvars (fst case.ss_pre)) in
+                if List.exists
+                     (fun (post, _) ->
+                       not (SS.is_empty (SS.inter outside_pre (Asrt.lvars post))))
+                     case.ss_posts
+                then Totality.unsupported "summary substitution for a post-only witness."
+            | _ -> ())
+          spec.data.spec_sspecs;
+        let rec select = function
+          | MP.Choice (left, right) -> (
+              match (select left, select right) with
+              | Some l, Some r -> Some (MP.Choice (l, r))
+              | None, other | other, None -> other)
+          | MP.LabelStep ((name, declared), _) as plan
+            when String.equal name label && SS.subset names declared ->
+              Some plan
+          | _ -> None
+        in
+        (match select spec.mp with
+        | Some plan -> (plan, Some bindings)
+        | None ->
+            Totality.unsupported
+              "summary substitution requires a matching label and declared witnesses.")
+    | _ -> (spec.mp, Option.map snd subst)
+
   let run_spec
       (spec : MP.spec)
       (x : string)
       (args : vt list)
       (subst : (string * (string * vt) list) option)
       (astate : t) : (t * Flag.t, err_t) Res_list.t =
-    run_spec_aux ?existential_bindings:(Option.map snd subst)
-      spec.data.spec_name (Spec.input_params spec.data) spec.mp (Some x) args astate
+    let mp, existential_bindings = call_plan spec subst in
+    run_spec_aux ?existential_bindings spec.data.spec_name
+      (Spec.input_params spec.data) mp (Some x) args astate
 
   let run_par_spec specs astate =
     let specs =
@@ -1542,12 +1594,8 @@ module Make (State : SState.S) :
         (fun ((spec, x, args, subst) :
                MP.spec * string * vt list * (string * (string * vt) list) option)
            ->
-          ( spec.data.spec_name,
-            Spec.input_params spec.data,
-            spec.mp,
-            Some x,
-            args,
-            Option.map snd subst ))
+          let mp, bindings = call_plan spec subst in
+          (spec.data.spec_name, Spec.input_params spec.data, mp, Some x, args, bindings))
         specs
     in
     match specs with

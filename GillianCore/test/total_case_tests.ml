@@ -1245,10 +1245,177 @@ proc answer(y) { ret := 0i; return };
   | [ Proved ], Ok () when constrained -> ()
   | _ -> Alcotest.fail "boolean simplification dropped an input constraint"
 
+let pick =
+  {|
+lemma Pick() [[ emp ]] [[ (#w == 0i) ]] [existentials: #w] [* *]
+|}
+
+let check_call ?(lemmas = []) ?(procs = [ "answer" ]) source expected () =
+  with_total ~lemmas procs @@ fun () ->
+  let slots, result = run (program source) in
+  match (expected, List.map Cases.verdict slots, result) with
+  | `Valid, _, Ok () -> ()
+  | `Unsupported, verdicts, Error (OperationError _)
+    when List.for_all
+           (function
+             | Cases.Unknown _ | Proved -> true
+             | _ -> false)
+           verdicts
+         && List.exists
+              (function
+                | Cases.Unknown _ -> true
+                | _ -> false)
+              verdicts -> ()
+  | `Wrong, [ Unproved _ ], Error (AnalysisFailures _) -> ()
+  | `Mismatch, [ Unproved _; Proved; Proved ], Error (AnalysisFailures _) -> ()
+  | _, _, Error e ->
+      Alcotest.failf "unexpected verdict: %a" Gillian_result.Error.pp e
+  | _, _, Ok () -> Alcotest.fail "accepted invalid proof"
+
+let lemma_output target ret expected =
+  check_call ~lemmas:[ "Pick" ] ~procs:[ "answer"; "identity" ]
+    (pick
+    ^ Fmt.str
+        {|
+spec identity(y)
+[[ (y v== #lvar_0) * types(#lvar_0 : Int) ]] [[ (ret == #lvar_0) ]] normal
+proc identity(y) { apply Pick() [bind: %s]; ret := %s; return };
+spec answer() [[ emp ]] [[ (ret == 1i) ]] normal
+proc answer() { ret := "identity"(1i); return };
+|}
+        target ret)
+    expected
+
+let unfold_output target ret expected =
+  check_call
+    (Fmt.str
+       {|
+pure nounfold pred P(y : Int) : (#w == 0i);
+spec answer(y)
+[[ (y v== #lvar_0) * types(#lvar_0 : Int) * P(#lvar_0) ]]
+[[ (ret == #lvar_0) ]] normal
+proc answer(y) { unfold P(y) [bind: (%s := #w)]; ret := %s; return };
+|}
+       target ret)
+    expected
+
+let substitution cases call expected =
+  check_call ~procs:[ "answer"; "helper" ]
+    (Fmt.str
+       {|
+spec helper(x) %s
+proc helper(x) { ret := x; return };
+spec answer() [[ emp ]] [[ (ret == 1i) ]] normal
+proc answer() { ret := "helper"%s; return };
+|}
+       cases call)
+    expected
+
+let labelled =
+  "<chosen: #w> [[ (x v== #w) * types(#w : Int) ]] [[ (ret == #w) ]] normal"
+
+let witness equal exact expected =
+  check_call
+    (Fmt.str
+       {|
+spec answer(y) [[ (y == 0i) ]] [[ (%s) * (%s) ]] normal
+proc answer(y) { ret := 0.0; return };
+|}
+       equal exact)
+    expected
+
 let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ( "lemma output cannot change an input or its caller",
+        lemma_output "#lvar_0" "0i" `Unsupported );
+      ("fresh lemma output", lemma_output "#fresh" "y" `Valid);
+      ( "lemma output cannot overwrite an implicit parameter",
+        check_call ~lemmas:[ "Pick"; "Claim" ]
+          (pick
+         ^ {|
+lemma Claim(lvar_0) [[ types(lvar_0 : Int) ]] [[ (#lvar_0 == 0i) ]]
+[* apply Pick() [bind: #lvar_0] *]
+|}
+         ^ answer)
+          `Unsupported );
+      ( "duplicate lemma output",
+        check_call ~lemmas:[ "Pair" ]
+          {|
+lemma Pair() [[ emp ]] [[ (#u == 0i) * (#v == 0i) ]] [existentials: #u, #v] [* *]
+spec answer() [[ emp ]] [[ (ret == 0i) ]] normal
+proc answer() { apply Pair() [bind: #z, #z]; ret := 0i; return };
+|}
+          `Unsupported );
+      ( "unfold output cannot change an input",
+        unfold_output "#lvar_0" "0i" `Unsupported );
+      ("fresh unfold output", unfold_output "#fresh" "y" `Valid);
+      ( "summary substitution cannot choose a post-only witness",
+        substitution "[[ (x == 0i) ]] [[ (ret == #w) ]] normal"
+          "(0i) use_subst [foo - #w: 1i]" `Unsupported );
+      ( "summary substitution requires the right label",
+        substitution labelled "(1i) use_subst [other - #w: 1i]" `Unsupported );
+      ( "declared precondition substitution",
+        substitution labelled "(1i) use_subst [chosen - #w: 1i]" `Valid );
+      ( "summary substitution stays in its own case",
+        substitution
+          ("[[ (x == 0i) ]] [[ (ret == #w) ]] normal; " ^ labelled)
+          "(0i) use_subst [chosen - #w: 1i]" `Mismatch );
+      ( "declared label cannot supply an undeclared witness",
+        substitution
+          "<chosen: #unused> [[ (x == 0i) ]] [[ (ret == #w) ]] normal"
+          "(0i) use_subst [chosen - #w: 1i]" `Unsupported );
+      ( "duplicate substitution",
+        substitution labelled "(1i) use_subst [chosen - #w: 1i, #w: 1i]"
+          `Unsupported );
+      ( "declared unused substitution",
+        substitution
+          "<chosen: #unused> [[ (x == 1i) ]] [[ (ret == 1i) ]] normal"
+          "(1i) use_subst [chosen - #unused: 0i]" `Valid );
+      ( "matching labelled case with unrelated alternative",
+        substitution
+          ("[[ (x == 0i) ]] [[ (ret == #w) ]] normal; " ^ labelled)
+          "(1i) use_subst [chosen - #w: 1i]" `Valid );
+      ( "duplicate unfold output",
+        check_call
+          {|
+pure nounfold pred P(y : Int) : (#u == 0i) * (#v == 0i);
+spec answer(y) [[ (y == 0i) * P(y) ]] [[ (ret == 0i) ]] normal
+proc answer(y) { unfold P(y) [bind: (#z := #u) and (#z := #v)]; ret := 0i; return };
+|}
+          `Unsupported );
+      ( "binder-only names stay reserved",
+        fun () ->
+          let vars =
+            Prog.internal_lvars
+              (program
+                 {|
+proc answer(y) {
+  apply Pick() [bind: #lvar_0];
+  unfold P(y) [bind: (#lvar_1 := #w)];
+  ret := 0i; return
+};
+|})
+          in
+          List.iter
+            (fun name ->
+              Alcotest.(check bool) name true (Containers.SS.mem name vars))
+            [ "#lvar_0"; "#lvar_1" ] );
+      ( "location-like logical input retains its equality",
+        check_call
+          {|
+spec answer(y) [[ (y v== #loc_0) * types(#loc_0 : Int) * (#loc_0 == 0i) ]]
+[[ (ret == 0i) ]] normal
+proc answer(y) { ret := y; return };
+|}
+          `Valid );
+      ( "exact witness after numeric equality",
+        witness "ret == #w" "#w v== -0.0" `Valid );
+      ("numeric equality reversed", witness "#w == ret" "#w v== -0.0" `Valid);
+      ("exact witness reversed", witness "ret == #w" "-0.0 v== #w" `Valid);
+      ( "exact witness must still satisfy numeric equality",
+        witness "ret == #w" "#w v== 1.0" `Wrong );
       ( "unfolded local on left of numeric equality",
         signed_zero_precondition true );
       ( "boolean input remains arbitrary",

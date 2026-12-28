@@ -716,6 +716,19 @@ let s_init_atoms ~preds kb atoms =
             let kb = KB.union kb learned in
             search (step :: current) kb rest)
   in
+  (* Numeric equality can learn the wrong sign for a zero witness. Give
+     exact bindings priority whenever their inputs are available. Keep the
+     numeric atoms in the plan so they still check the chosen witness. *)
+  let atoms =
+    if !Config.Verification.total then
+      let exact, rest =
+        List.partition
+          (function Asrt.Pure (BinOp (_, ValueEqual, _)) -> true | _ -> false)
+          atoms
+      in
+      exact @ rest
+    else atoms
+  in
   search [] kb atoms
 
 let s_init ~(preds : (string, int list) Hashtbl.t) (kb : KB.t) (a : Asrt.t) :

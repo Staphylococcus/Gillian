@@ -41,6 +41,15 @@ class ['s] internal_lvars =
       List.iter (fun (x, _) -> self#reserve x) binders;
       super#visit_ForAll env binders body
 
+    method! visit_slcmd env cmd =
+      (match cmd with
+      | ApplyLem (_, _, targets) | SepAssert (_, targets) ->
+          List.iter self#reserve targets
+      | Unfold (_, _, Some bindings, _) ->
+          List.iter (fun (target, _) -> self#reserve target) bindings
+      | _ -> ());
+      super#visit_slcmd env cmd
+
     method! visit_lemma env lemma =
       List.iter
         (fun p -> self#reserve (Names.make_svar_name p))

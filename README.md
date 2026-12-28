@@ -47,8 +47,15 @@ slot. An interrupted run supplies no proof, even for an earlier successful slot.
 Each original case fixes its free precondition variables and any implicit
 lemma parameters before unfolding. Every expansion keeps those inputs
 through normalization and postcondition matching, even for names such as
-`#lvar_0`. A variable that occurs only in a postcondition can still take
-a value during matching.
+`#lvar_0` and `#loc_0`. Lemma applications and explicit unfolds require
+fresh, distinct output names. This protects both the current proof and
+any suspended caller.
+
+A variable that occurs only in a postcondition can take a value during
+matching. A caller cannot choose that value through `use_subst`. In total
+mode a substitution selects only cases with the requested label and
+can supply each declared witness at most once. The verifier still checks
+the selected precondition against the call arguments.
 
 The normalizer substitutes predicate arguments simultaneously. For example,
 in a call `P(y, true)` to `P(x : Int, y : Bool)`, the integer constraint
@@ -60,6 +67,8 @@ logical bindings of lemma parameters.
 The normalizer uses exact value equality (`v==`) to substitute logical
 variables and restore their bindings. Numeric equality (`==`) allows
 opposite signed zeros and rejects NaN even when comparing it to itself.
+When both equalities can bind a witness, the matcher tries the exact
+binding first and checks the numeric constraint against that value.
 
 The normalizer distinguishes an unsatisfiable state from a feasible state
 that disappears during memory substitution. An empty expansion, failed
