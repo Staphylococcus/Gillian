@@ -214,6 +214,97 @@ proc answer() { ret := 0i; return };
   ] -> ()
   | _ -> Alcotest.fail "lost pending test or renumbered an unprepared sibling"
 
+let failed_plan () =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result =
+    run ~unfold:false
+      (program
+         {|
+spec answer()
+[[ emp ]] [[ (ret == 0i) ]] normal;
+[[ emp ]] [[ (#missing i< 10i) ]] normal;
+[[ emp ]] [[ (ret == 0i) ]] normal
+proc answer() { ret := 0i; return };
+|})
+  in
+  match (slots, result) with
+  | ( [
+        {
+          checks = [ { result = None; outcomes = [] } ];
+          preparation_errors = [];
+          _;
+        };
+        {
+          identity = { index = 1; _ };
+          checks = [ check ];
+          preparation_errors = [ _ ];
+          _;
+        };
+        { checks = []; preparation_errors = []; _ };
+      ],
+      Error (AnalysisFailures [ { is_preprocessing = true; _ } ] as error) ) ->
+      Alcotest.(check bool)
+        "only the failed check owns the original error" true
+        (check.result = Some (Error error)
+        && check.outcomes = [ Incomplete error ])
+  | _ -> Alcotest.fail "missing or misplaced matching plan failure"
+
+let failed_rank () =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         {|
+spec answer(xs)
+[[ (xs == #xs) * types(#xs : List) ]] [[ (ret == 0i) ]] variant(l-nth(xs, 0i)) normal
+proc answer(xs) { ret := 0i; return };
+|})
+  in
+  match (slots, result) with
+  | ( [
+        {
+          checks = [ { outcomes = [ Incomplete cause ]; _ } ];
+          preparation_errors = [ _ ];
+          _;
+        };
+      ],
+      Error (AnalysisFailures [ _ ] as error) )
+    when cause = error -> ()
+  | _, Error e ->
+      Alcotest.failf "lost entry variant error: %a" Gillian_result.Error.pp e
+  | _ -> Alcotest.fail "undefined entry variant succeeded"
+
+let later_failure with_model () =
+  with_total [ "answer" ] @@ fun () ->
+  let cases = Some (Cases.create (program answer)) in
+  Cases.prepare cases Procedure "answer" 0 1;
+  let check = Cases.find cases Procedure "answer" (0, 0) in
+  let first =
+    if with_model then
+      Cases.Failed
+        {
+          diagnostic = Gillian_result.Error.make_analysis_failure "first";
+          model =
+            Some (Option.get (Smt.exec_sat Expr.Set.empty (Hashtbl.create 0)));
+        }
+    else Cases.Passed
+  in
+  let error = Gillian_result.Error.make_analysis_failures "later" in
+  let result =
+    Gillian_result.try_ @@ fun () ->
+    Cases.run check @@ fun () ->
+    Cases.record check first;
+    raise (Gillian_result.Exc.Gillian_error error)
+  in
+  let generated = Option.get check in
+  Alcotest.(check bool)
+    "propagate the same failure" true
+    (result = Error error && generated.result = Some result);
+  match generated.outcomes with
+  | [ Failed { diagnostic; model = None }; earlier ]
+    when earlier == first && error = AnalysisFailures [ diagnostic ] -> ()
+  | _ -> Alcotest.fail "lost an outcome or associated the wrong model"
+
 let reorder reverse =
   with_total ~lemmas:[ "answer" ] [ "answer" ] @@ fun () ->
   let prog =
@@ -336,6 +427,10 @@ let tests =
       ("missing requested lemma", missing true);
       ("procedure expansion", split);
       ("interrupted normalization", interrupted);
+      ("failed middle matching plan", failed_plan);
+      ("undefined entry variant", failed_rank);
+      ("exception after passing state", later_failure false);
+      ("exception after failure with model", later_failure true);
       ("skipped middle case", skipped);
       ("explicit exclusion", excluded);
       ("failed and recovered postconditions", postconditions);

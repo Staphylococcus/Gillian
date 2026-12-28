@@ -416,6 +416,25 @@ struct
             (Some test, Some ((pre', snd pre), posts, verifier_scope))
     in
     Gillian_result.with_target func_or_lemma_name @@ fun () ->
+    let preprocessing_error msg =
+      let msg =
+        Fmt.str "Preprocessing %s failed during normalisation\n%s" name msg
+      in
+      Gillian_result.Error.make_analysis_failures ~is_preprocessing:true
+        ?loc:(snd pre) msg
+    in
+    let construct part state =
+      let report = Total_cases.construction_error cases kind name (id, part) in
+      try test_of_normalised_state part state with
+      | Gillian_result.Exc.Gillian_error error as exn ->
+          let bt = Printexc.get_raw_backtrace () in
+          report error;
+          Printexc.raise_with_backtrace exn bt
+      | Failure msg ->
+          let error = preprocessing_error msg in
+          report error;
+          raise (Gillian_result.Exc.Gillian_error error)
+    in
     try
       (* Step 1 - normalise the precondition *)
       match
@@ -441,16 +460,8 @@ struct
             (fun () -> List.length normalised_assertions) "ok";
           if to_verify then
             Total_cases.prepare cases kind name id (List.length normalised_assertions);
-          List.mapi test_of_normalised_state normalised_assertions
-    with Failure msg ->
-      let msg =
-        Fmt.str "Preprocessing %s failed during normalisation\n%s" name msg
-      in
-      let loc = snd pre in
-      let exc =
-        Gillian_result.Exc.analysis_failure ~is_preprocessing:true ?loc msg
-      in
-      raise exc
+          List.mapi construct normalised_assertions
+    with Failure msg -> raise (Gillian_result.Exc.Gillian_error (preprocessing_error msg))
 
   let testify_sspec
       ?cases

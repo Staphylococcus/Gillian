@@ -154,23 +154,41 @@ let find cases kind name (index, part) =
 let record check (outcome : outcome) =
   Option.iter (fun check -> check.outcomes <- outcome :: check.outcomes) check
 
+(* Construction can fail after registration but before execution. Preserve
+   the original error without treating an unbuilt test as a failed proof. *)
+let construction_error cases kind name (index, part) error =
+  Option.iter
+    (fun t ->
+      let parent = lookup t kind name index in
+      let reason = Gillian_result.Error.show_brief error in
+      parent.slot.preparation_errors <- reason :: parent.slot.preparation_errors;
+      (* Unchecked cases normalize without generating executable tests. *)
+      if Array.length parent.generated > 0 then (
+        let check = parent.generated.(part) in
+        check.outcomes <- [ Incomplete error ];
+        check.result <- Some (Error error)))
+    cases
+
 let run check f =
   Option.iter
     (fun check ->
       if Option.is_some check.result then
         invalid_arg "Repeated verification check")
     check;
-  let finish result =
+  let finish ~raised result =
     Option.iter
       (fun check ->
         (match result with
         | Error (Gillian_result.Error.AnalysisFailures errors) ->
-            (* Entry checks and lemma command errors can fail before post analysis. *)
-            if check.outcomes = [] then
+            (* Normal returns include failures already recorded by post analysis.
+               A raised diagnostic belongs to the interrupted state, even if an
+               earlier state already produced an outcome. *)
+            if raised || check.outcomes = [] then
               check.outcomes <-
                 List.map
                   (fun diagnostic -> Failed { diagnostic; model = None })
                   errors
+                @ check.outcomes
         | Error error -> check.outcomes <- Incomplete error :: check.outcomes
         | Ok () -> ());
         check.result <- Some result)
@@ -178,8 +196,8 @@ let run check f =
     result
   in
   match f () with
-  | result -> finish result
+  | result -> finish ~raised:false result
   | exception (Gillian_result.Exc.Gillian_error error as exn) ->
       let bt = Printexc.get_raw_backtrace () in
-      ignore (finish (Error error));
+      ignore (finish ~raised:true (Error error));
       Printexc.raise_with_backtrace exn bt

@@ -43,6 +43,10 @@ val expand :
   t option -> kind -> string -> (int -> 'a -> 'b list) -> 'a list -> 'b list
 
 val preparation_error : t option -> kind -> string -> int -> string -> unit
+
+val construction_error :
+  t option -> kind -> string -> int * int -> Gillian_result.Error.t -> unit
+
 val prepare : t option -> kind -> string -> int -> int -> unit
 val find : t option -> kind -> string -> int * int -> check option
 val record : check option -> outcome -> unit
