@@ -81,6 +81,16 @@ val init :
   (Asrt.t * ((string * SS.t) option * (Flag.t * Asrt.t list) option)) list ->
   (t, Asrt.t list) result
 
+(** The original matching plan plus lazy retries for total postconditions.
+    Forcing the sequence does not build the next plan until its thunk runs. *)
+type post_plans = { initial : t; alternatives : (unit -> t) Seq.t }
+
+val init_post :
+  KB.t ->
+  (string, int list) Hashtbl.t ->
+  (Asrt.t * (label option * post option)) list ->
+  (post_plans, Asrt.t list) result
+
 (** Use the same input witnesses when proving a case and calling it.
     Post-only variables stay local to the postcondition in total mode. *)
 val summary_label : Spec.st -> label option

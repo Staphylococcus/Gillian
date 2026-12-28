@@ -2179,7 +2179,8 @@ module Make (State : SState.S) :
         in
         (res_list, None)
 
-  and match_mp' ((on_atom, on_rejection) as on_failure) (s_states : search_state') : internal_mp_u_res =
+  and match_mp' ((on_atom, on_rejection, total_post) as on_failure)
+      (s_states : search_state') : internal_mp_u_res =
     let s_states, errs_so_far = s_states in
     L.verbose (fun m ->
         m "Match MP: There are %d states left to consider."
@@ -2241,9 +2242,19 @@ module Make (State : SState.S) :
               Ok ((astate, subst, posts) :: other_paths)
             else List_res.return (astate, subst, posts)
         | ConsumeStep (step, rest_mp) -> (
-            let res_list, assertion_id =
-              match_assertion_safely ?on_rejection astate subst step
-            in
+            match match_assertion_safely ?on_rejection astate subst step with
+            | exception (Gillian_result.Exc.Gillian_error (AnalysisFailures _) as exn)
+              when total_post && rest_search_states <> []
+                   && Option.is_some (Asrt.as_definedness (fst step)) ->
+                (* A different witness can short-circuit this expression.
+                   Keep the original diagnostic unless another plan proves it. *)
+                let bt = Printexc.get_raw_backtrace () in
+                (match match_mp' on_failure (rest_search_states, errs_so_far) with
+                | Ok (_ :: _) as success -> success
+                | Ok [] | Error _
+                | exception Gillian_result.Exc.Gillian_error (AnalysisFailures _) ->
+                    Printexc.raise_with_backtrace exn bt)
+            | res_list, assertion_id ->
             let successes, errors = Res_list.split res_list in
             match (!Config.under_approximation, successes, errors) with
             (* We start by handling the crash cases that should never happen *)
@@ -2344,7 +2355,12 @@ module Make (State : SState.S) :
     let models = ref [] in
     let on_rejection = Option.map (fun _ error model ->
       models := (error, model) :: !models) on_model in
-    let on_failure = (on_failure, on_rejection) in
+    let total_post =
+      match match_kind with
+      | Postcondition _ -> !Config.Verification.total
+      | _ -> false
+    in
+    let on_failure = (on_failure, on_rejection, total_post) in
     let astate_i = copy_astate astate in
     let subst_i = SVal.SESubst.copy subst in
     let can_fix recovery_state errs =

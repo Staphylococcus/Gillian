@@ -103,13 +103,13 @@ struct
     `List (List.map Expr.to_yojson (Expr.Set.elements set))
 
   type post_plan = {
-    prepared : MP.t option;
-    for_bindings : SS.t -> MP.t option;
+    prepared : MP.post_plans option;
+    for_bindings : SS.t -> MP.post_plans option;
   }
 
   (* The debugger sees the initial plan, before any branch binds witnesses. *)
   let post_plan_to_yojson plan =
-    Option.fold ~none:`Null ~some:MP.to_yojson plan.prepared
+    Option.fold ~none:`Null ~some:(fun p -> MP.to_yojson p.MP.initial) plan.prepared
 
   type t = {
     name : string;
@@ -371,7 +371,7 @@ struct
         let simple_posts =
           List.map (fun (post, _) -> (post, (label, None))) verification_posts
         in
-        let plan known = MP.init known Expr.Set.empty pred_ins simple_posts in
+        let plan known = MP.init_post known pred_ins simple_posts in
         let prepared = Result.to_option (plan known_matchables) in
         L.verbose (fun m -> m "END of STEP 4@\n");
         match prepared with
@@ -461,7 +461,8 @@ struct
             (if Reduction.preparation_profile_enabled
                 && Sys.getenv_opt "GILLIAN_VERIFY_BODY_STACK_TARGET" = Some name then
               L.normal (fun m -> m "PREPARED_POST_PLAN name=%s case=(%d,%d)@\n%a@\nEND_PREPARED_POST_PLAN"
-                name id id' (Fmt.option ~none:(Fmt.any "<deferred>") MP.pp) prepared));
+                name id id' (Fmt.option ~none:(Fmt.any "<deferred>") MP.pp)
+                (Option.map (fun p -> p.MP.initial) prepared)));
             (if Preparation_provenance.field_framed () then
               Preparation_provenance.snapshot_fields preparation_origin ~id:test.id
                 ~phase:"test-created" ~prepare:(fun()->())
@@ -699,6 +700,37 @@ struct
     in
     (tests, if specs = [] then lemma else { lemma with lemma_specs = specs })
 
+  let mixed_order_limit = 32
+
+  (* Give each attempt its own state and substitution. Only the original
+     match can supply a diagnostic model. Successful retries discard it. *)
+  let match_post ?on_model state subst name (plans : MP.post_plans) =
+    let kind = Matcher.Postcondition name in
+    match plans.alternatives () with
+    | Seq.Nil -> SPState.matches ?on_model state subst plans.initial kind
+    | Seq.Cons _ as first ->
+        let attempt ?on_model mp =
+          SPState.matches ?on_model (SPState.copy state) (SSubst.copy subst) mp kind
+        in
+        let rec retry rejected fuel = function
+          | Seq.Nil -> rejected ()
+          | Seq.Cons _ when fuel = 0 ->
+              Totality.unsupported "Mixed witness search limit reached."
+          | Seq.Cons (next, rest) -> (
+              match attempt (next ()) with
+              | Some false
+              | exception Gillian_result.Exc.Gillian_error (AnalysisFailures _) ->
+                  retry rejected (fuel - 1) (rest ())
+              | result -> result)
+        in
+        (match attempt ?on_model plans.initial with
+        | Some false -> retry (fun () -> Some false) mixed_order_limit first
+        | exception (Gillian_result.Exc.Gillian_error (AnalysisFailures _) as exn) ->
+            let bt = Printexc.get_raw_backtrace () in
+            retry (fun () -> Printexc.raise_with_backtrace exn bt)
+              mixed_order_limit first
+        | result -> result)
+
   let analyse_result ?on_model (subst : SSubst.t) (test : t) (state : SPState.t) :
       bool option =
     (* TODO: ASSUMING SIMPLIFICATION DOES NOT BRANCH HERE *)
@@ -728,11 +760,9 @@ struct
 
         L.verbose (fun m ->
             m "Analyse result: About to match one postcondition of %s. post: %a"
-              test.name MP.pp post_mp);
+              test.name MP.pp post_mp.initial);
 
-        match
-          SPState.matches ?on_model state subst post_mp (Postcondition test.name)
-        with
+        match match_post ?on_model state subst test.name post_mp with
         | None ->
             let () =
               L.normal (fun m ->

@@ -1364,6 +1364,50 @@ proc answer() { ret := 0.1; return };
        constraint_)
     expected
 
+let mixed_post constraints =
+  Fmt.str
+    "spec answer() [[ emp ]] [[ %s ]] normal proc answer() { ret := 0.0; return };"
+    (String.concat " * " constraints)
+
+let zero_witness name =
+  [ Fmt.str "(ret == #%s)" name; Fmt.str "(0.0 v== -0.0 - #%s)" name ]
+
+let decimal_witness name =
+  [ Fmt.str "(0.1 == #%s)" name; Fmt.str "(#%s + 1.0 v== 1.1)" name ]
+
+let mixed_constraints = zero_witness "x" @ decimal_witness "y"
+
+let mixed_orders () =
+  let rec permute prefix = function
+    | [] -> check_call (mixed_post prefix) `Valid ()
+    | rest ->
+        List.iter
+          (fun atom ->
+            permute (atom :: prefix) (List.filter (( <> ) atom) rest))
+          rest
+  in
+  permute [] mixed_constraints
+
+let mixed_budget () =
+  (* A valid assignment exists beyond the search limit. *)
+  let constraints =
+    List.init 7 (fun i -> zero_witness ("x" ^ string_of_int i))
+    |> List.concat
+  in
+  check_call (mixed_post (constraints @ decimal_witness "y")) `Unsupported ()
+
+let guarded_witness extra expected =
+  check_call
+    (Fmt.str
+       {|
+spec answer(xs) [[ (xs == #xs) * types(#xs : List) ]]
+[[ (ret == #x) * (0.0 == -0.0 - #x) *
+   ((#x v== -0.0) or (l-len(l-sub(#xs, 1i, 0i)) == 0i)) %s ]] normal
+proc answer(xs) { ret := 0.0; return };
+|}
+       extra)
+    expected
+
 let lemma_argument ~nested ~unfold target expected () =
   with_total ~lemmas:[ "Pick" ] [ "answer"; "caller" ] @@ fun () ->
   let lemma, args =
@@ -1471,6 +1515,30 @@ proc answer() { ret := 0.0; return };
         rounded_witness "1.1 v== #x + 1.0" `Valid );
       ( "check floating equality after binding",
         rounded_witness "#x + 1.0 v== 1.2" `Wrong );
+      ("independent witness orders in all permutations", mixed_orders);
+      ( "a shared comparison waits for both witnesses",
+        check_call (mixed_post ("(#x < #y)" :: mixed_constraints)) `Valid );
+      ( "mixed orders check a false relation between groups",
+        check_call (mixed_post ("(#y < #x)" :: mixed_constraints)) `Wrong );
+      ( "mixed orders preserve exact aliases",
+        check_call
+          (mixed_post
+             ([ "(ret == #a)"; "(#a v== #x)"; "(0.0 v== -0.0 - #x)" ]
+             @ decimal_witness "y"))
+          `Valid );
+      ( "mixed orders still check the sign",
+        check_call (mixed_post ("(#x v== 0.0)" :: mixed_constraints)) `Wrong );
+      ( "mixed orders still check the decimal",
+        check_call (mixed_post ("(#y v== 0.3)" :: mixed_constraints)) `Wrong );
+      ( "mixed orders cannot assign a shared witness twice",
+        check_call (mixed_post (zero_witness "x" @ decimal_witness "x")) `Wrong );
+      ("mixed witness search limit", mixed_budget);
+      ( "a witness can short-circuit an undefined expression",
+        guarded_witness "" `Valid );
+      ( "mixed orders can short-circuit an undefined expression",
+        guarded_witness "* (0.1 == #y) * (#y + 1.0 v== 1.1)" `Valid );
+      ( "a mandatory undefined expression still fails",
+        guarded_witness "* (#x v== 0.0)" `Wrong );
       ( "lemma supplies the only postcondition witness",
         bound_witness "1i" "0i" "(ret i< #w)" `Valid );
       ( "late lemma witness constrains the result",
