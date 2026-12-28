@@ -103,12 +103,13 @@ struct
     `List (List.map Expr.to_yojson (Expr.Set.elements set))
 
   type post_plan = {
-    prepared : MP.t;
-    for_bindings : SS.t -> MP.t;
+    prepared : MP.t option;
+    for_bindings : SS.t -> MP.t option;
   }
 
-  (* The debugger records the plan before execution, as before. *)
-  let post_plan_to_yojson plan = MP.to_yojson plan.prepared
+  (* The debugger sees the initial plan, before any branch binds witnesses. *)
+  let post_plan_to_yojson plan =
+    Option.fold ~none:`Null ~some:MP.to_yojson plan.prepared
 
   type t = {
     name : string;
@@ -371,10 +372,10 @@ struct
           List.map (fun (post, _) -> (post, (label, None))) verification_posts
         in
         let plan known = MP.init known Expr.Set.empty pred_ins simple_posts in
-        let post_mp = plan known_matchables in
+        let prepared = Result.to_option (plan known_matchables) in
         L.verbose (fun m -> m "END of STEP 4@\n");
-        match post_mp with
-        | Error _ ->
+        match prepared with
+        | None when not !Config.Verification.total ->
             let exc =
               let msg =
                 Fmt.str
@@ -393,12 +394,12 @@ struct
                 msg
             in
             raise exc
-        | Ok post_mp ->
-            (* A proof command may bind a postcondition variable after
-               preparation. In that case plan with the actual inputs, so an
-               exact alias can supply another witness before numeric ==. *)
+        | _ ->
+            (* Proof commands can supply the only inputs for a plan. Replan
+               from each final state's bindings, even when an initial plan
+               exists, so exact aliases take precedence over numeric ==. *)
             let for_bindings =
-              if not !Config.Verification.total then fun _ -> post_mp
+              if not !Config.Verification.total then fun _ -> prepared
               else
                 let candidates =
                   List.fold_left
@@ -409,14 +410,16 @@ struct
                 in
                 fun bindings ->
                   let added = SS.inter candidates bindings in
-                  if SS.is_empty added then post_mp
+                  if SS.is_empty added then prepared
                   else
                     let known =
                       SS.fold
                         (fun x acc -> Expr.Set.add (LVar x) acc)
                         added known_matchables
                     in
-                    Result.value ~default:post_mp (plan known)
+                    match plan known with
+                    | Ok mp -> Some mp
+                    | Error _ -> prepared
             in
             let pre' =
               MP.retain_precondition_guards ~original:(fst pre)
@@ -446,7 +449,7 @@ struct
                 id = (id, id');
                 params;
                 pre_state = ss_pre;
-                post_mp = { prepared = post_mp; for_bindings };
+                post_mp = { prepared; for_bindings };
                 verifier_scope;
                 final_locals;
                 flag;
@@ -458,7 +461,7 @@ struct
             (if Reduction.preparation_profile_enabled
                 && Sys.getenv_opt "GILLIAN_VERIFY_BODY_STACK_TARGET" = Some name then
               L.normal (fun m -> m "PREPARED_POST_PLAN name=%s case=(%d,%d)@\n%a@\nEND_PREPARED_POST_PLAN"
-                name id id' MP.pp post_mp));
+                name id id' (Fmt.option ~none:(Fmt.any "<deferred>") MP.pp) prepared));
             (if Preparation_provenance.field_framed () then
               Preparation_provenance.snapshot_fields preparation_origin ~id:test.id
                 ~phase:"test-created" ~prepare:(fun()->())
@@ -709,7 +712,14 @@ struct
         let subst = SSubst.copy subst in
 
         let bindings = SPState.get_spec_vars state in
-        let post_mp = test.post_mp.for_bindings bindings in
+        let post_mp =
+          match test.post_mp.for_bindings bindings with
+          | Some mp -> mp
+          | None ->
+              Totality.unsupported
+                (Fmt.str "No postcondition matching plan for %s with the final state's bindings."
+                   test.name)
+        in
         SS.iter
           (fun x ->
             if not (SSubst.mem subst (LVar x)) then

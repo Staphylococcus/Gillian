@@ -160,10 +160,16 @@ alias or a negated comparison distinguishes it. Both plans check every
 assertion. The matcher tries these two orders for the whole case and can
 miss a solution when independent witnesses need different orders.
 
-When a proof command supplies a witness, the verifier updates the existing
-postcondition plan so exact aliases can use that value. For example, a
-witness of `-0.0` matches a return value of `+0.0` under `==` and fails under
-`v==`. Preparation still requires an initial plan before the body runs.
+In total verification, a lemma application or predicate unfold can supply
+the first usable binding for a postcondition. For example, `ret i< #w`
+can use a witness that `apply Pick() [bind: #w]` supplies in the body.
+The verifier plans each final state's checks with that state's bindings,
+including exact aliases. A witness of `-0.0` matches a return value of
+`+0.0` under `==` and fails under `v==`.
+
+If a final state still lacks a matching plan, the case receives `unknown`
+unless another check definitively fails. Independent cases continue.
+Ordinary verification still requires a plan before execution.
 
 The normalizer distinguishes an unsatisfiable state from a feasible state
 that disappears during memory substitution. An empty expansion, failed
