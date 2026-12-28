@@ -311,7 +311,7 @@ let rec learn_expr
               e'_outs @ learn_expr kb' rest_base_expr e
             else []
         | _ -> [])
-  (* Floating-point plus is invertible *)
+  (* Subtraction proposes a witness for floating-point addition. *)
   | BinOp (e1, FPlus, e2) -> (
       (* If both operands are known or both are unknown, nothing can be done *)
       let ike1, ike2 = (is_known_expr kb e1, is_known_expr kb e2) in
@@ -331,7 +331,7 @@ let rec learn_expr
       | true, true | false, false -> []
       | true, false -> f (BinOp (base_expr, IMinus, e1)) e2
       | false, true -> f (BinOp (base_expr, IMinus, e2)) e1)
-  (* Floating-point minus is invertible in two different ways *)
+  (* Either operand of floating-point subtraction can suggest a witness. *)
   | BinOp (e1, FMinus, e2) -> (
       (* If both operands are known or both are unknown, nothing can be done *)
       let ike1, ike2 = (is_known_expr kb e1, is_known_expr kb e2) in
@@ -695,6 +695,31 @@ let s_init_atoms ~preds kb atoms =
       |> List.find_map (fun (ins, outs) ->
              if KB.subset ins kb then Some (atom, outs) else None)
   in
+  (* A direct binding preserves the supplied value. An inverse such as
+     1.1 - 1.0 can round differently from the witness for x + 1.0 = 1.1.
+     Prefer exact bindings, then numeric ones, over arithmetic inversion. *)
+  let next_step kb rest =
+    let direct op = function
+      | Asrt.Pure (BinOp (lhs, cmp, rhs)) as atom when cmp = op ->
+          let learn var value =
+            match var with
+            | Expr.LVar _ when not (KB.mem var kb) -> is_known_expr kb value
+            | _ -> false
+          in
+          if learn lhs rhs || learn rhs lhs then step_of_atom ~kb atom
+          else None
+      | _ -> None
+    in
+    match List_utils.pop_map (step_of_atom ~kb) rest with
+    | Some ((Asrt.Pure _, _ :: _), _) as first when !Config.Verification.total -> (
+        match List_utils.pop_map (direct ValueEqual) rest with
+        | Some _ as exact -> exact
+        | None -> (
+            match List_utils.pop_map (direct Equal) rest with
+            | Some _ as numeric -> numeric
+            | None -> first))
+    | first -> first
+  in
   let rec search current kb rest =
     L.tmi (fun m ->
         m "KNOWN: @[%a@].@\n@[<v 2>CUR MP:@\n%a@]@\nTO VISIT: @[%a@]" kb_pp kb
@@ -707,7 +732,7 @@ let s_init_atoms ~preds kb atoms =
         L.verbose (fun m -> m "Successfully created MP.");
         Ok result
     | rest -> (
-        match List_utils.pop_map (step_of_atom ~kb) rest with
+        match next_step kb rest with
         | None ->
             L.verbose (fun m -> m "No assertions left to visit.");
             Error rest
@@ -715,19 +740,6 @@ let s_init_atoms ~preds kb atoms =
             let learned = List.to_seq outs |> Seq.map fst |> KB.of_seq in
             let kb = KB.union kb learned in
             search (step :: current) kb rest)
-  in
-  (* Numeric equality can learn the wrong sign for a zero witness. Give
-     exact bindings priority whenever their inputs are available. Keep the
-     numeric atoms in the plan so they still check the chosen witness. *)
-  let atoms =
-    if !Config.Verification.total then
-      let exact, rest =
-        List.partition
-          (function Asrt.Pure (BinOp (_, ValueEqual, _)) -> true | _ -> false)
-          atoms
-      in
-      exact @ rest
-    else atoms
   in
   search [] kb atoms
 

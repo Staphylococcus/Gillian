@@ -102,12 +102,20 @@ struct
   let yojson_of_expr_set set =
     `List (List.map Expr.to_yojson (Expr.Set.elements set))
 
+  type post_plan = {
+    prepared : MP.t;
+    for_bindings : SS.t -> MP.t;
+  }
+
+  (* The debugger records the plan before execution, as before. *)
+  let post_plan_to_yojson plan = MP.to_yojson plan.prepared
+
   type t = {
     name : string;
     id : int * int;
     params : string list;
     pre_state : SPState.t;
-    post_mp : MP.t;
+    post_mp : post_plan;
     verifier_scope : Spec.verifier_scope_binding option;
     final_locals : Spec.verifier_scope_binding list;
     post_loc : Location.t option;
@@ -362,9 +370,8 @@ struct
         let simple_posts =
           List.map (fun (post, _) -> (post, (label, None))) verification_posts
         in
-        let post_mp =
-          MP.init known_matchables Expr.Set.empty pred_ins simple_posts
-        in
+        let plan known = MP.init known Expr.Set.empty pred_ins simple_posts in
+        let post_mp = plan known_matchables in
         L.verbose (fun m -> m "END of STEP 4@\n");
         match post_mp with
         | Error _ ->
@@ -387,6 +394,30 @@ struct
             in
             raise exc
         | Ok post_mp ->
+            (* A proof command may bind a postcondition variable after
+               preparation. In that case plan with the actual inputs, so an
+               exact alias can supply another witness before numeric ==. *)
+            let for_bindings =
+              if not !Config.Verification.total then fun _ -> post_mp
+              else
+                let candidates =
+                  List.fold_left
+                    (fun names (post, _) -> SS.union names (Asrt.lvars post))
+                    SS.empty verification_posts
+                  |> SS.filter (fun x ->
+                         not (Expr.Set.mem (LVar x) known_matchables))
+                in
+                fun bindings ->
+                  let added = SS.inter candidates bindings in
+                  if SS.is_empty added then post_mp
+                  else
+                    let known =
+                      SS.fold
+                        (fun x acc -> Expr.Set.add (LVar x) acc)
+                        added known_matchables
+                    in
+                    Result.value ~default:post_mp (plan known)
+            in
             let pre' =
               MP.retain_precondition_guards ~original:(fst pre)
                 ~bindings:(SSubst.to_list subst)
@@ -415,7 +446,7 @@ struct
                 id = (id, id');
                 params;
                 pre_state = ss_pre;
-                post_mp;
+                post_mp = { prepared = post_mp; for_bindings };
                 verifier_scope;
                 final_locals;
                 flag;
@@ -677,19 +708,20 @@ struct
     | [ state ] -> (
         let subst = SSubst.copy subst in
 
-        (* Adding spec vars in the post to the subst - these are effectively the existentials of the post *)
-        List.iter
+        let bindings = SPState.get_spec_vars state in
+        let post_mp = test.post_mp.for_bindings bindings in
+        SS.iter
           (fun x ->
             if not (SSubst.mem subst (LVar x)) then
               SSubst.add subst (LVar x) (LVar x))
-          (SS.elements (SPState.get_spec_vars state));
+          bindings;
 
         L.verbose (fun m ->
             m "Analyse result: About to match one postcondition of %s. post: %a"
-              test.name MP.pp test.post_mp);
+              test.name MP.pp post_mp);
 
         match
-          SPState.matches ?on_model state subst test.post_mp (Postcondition test.name)
+          SPState.matches ?on_model state subst post_mp (Postcondition test.name)
         with
         | None ->
             let () =

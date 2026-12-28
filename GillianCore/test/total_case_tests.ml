@@ -1345,7 +1345,7 @@ let bound_witness value ret post expected () =
          (Fmt.str
             {|
 lemma Pick() [[ emp ]] [[ (#neg v== %s) ]] [existentials: #neg] [* *]
-spec answer() [[ emp ]] [[ (%s) ]] normal
+spec answer() [[ emp ]] [[ %s ]] normal
 proc answer() { apply Pick() [bind: #w]; ret := %s; return };
 |}
             value post ret))
@@ -1360,24 +1360,46 @@ proc answer() { apply Pick() [bind: #w]; ret := %s; return };
   | _, _, Ok () ->
       Alcotest.fail "accepted a false comparison with a lemma witness"
 
+let rounded_witness constraint_ expected =
+  check_call
+    (Fmt.str
+       {|
+spec answer() [[ emp ]] [[ (ret == #x) * (%s) ]] normal
+proc answer() { ret := 0.1; return };
+|}
+       constraint_)
+    expected
+
 let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ( "direct witness before floating inverse",
+        rounded_witness "#x + 1.0 v== 1.1" `Valid );
+      ( "direct witness before reversed floating inverse",
+        rounded_witness "1.1 v== #x + 1.0" `Valid );
+      ( "check floating equality after binding",
+        rounded_witness "#x + 1.0 v== 1.2" `Wrong );
+      ( "intermediate witness keeps a lemma binding",
+        bound_witness "-0.0" "0.0" "(ret == #x) * (#x v== #w)" `Valid );
+      ( "intermediate witness keeps a reversed lemma binding",
+        bound_witness "-0.0" "0.0" "(ret == #x) * (#w v== #x)" `Valid );
+      ( "exact comparison through a witness still checks the sign",
+        bound_witness "-0.0" "0.0" "(ret v== #x) * (#x v== #w)" `Wrong );
       ( "numeric comparison keeps a lemma witness",
-        bound_witness "-0.0" "0.0" "ret == #w" `Valid );
+        bound_witness "-0.0" "0.0" "(ret == #w)" `Valid );
       ( "numeric comparison with the witness on the left",
-        bound_witness "-0.0" "0.0" "#w == ret" `Valid );
+        bound_witness "-0.0" "0.0" "(#w == ret)" `Valid );
       ( "numeric comparison with a positive zero witness",
-        bound_witness "0.0" "-0.0" "ret == #w" `Valid );
+        bound_witness "0.0" "-0.0" "(ret == #w)" `Valid );
       ( "exact comparison distinguishes the two zeros",
-        bound_witness "-0.0" "0.0" "ret v== #w" `Wrong );
+        bound_witness "-0.0" "0.0" "(ret v== #w)" `Wrong );
       ( "numeric comparison still checks the witness",
-        bound_witness "-0.0" "1.0" "ret == #w" `Wrong );
+        bound_witness "-0.0" "1.0" "(ret == #w)" `Wrong );
       ( "numeric comparison rejects a NaN witness",
-        bound_witness "nan" "nan" "ret == #w" `Wrong );
+        bound_witness "nan" "nan" "(ret == #w)" `Wrong );
       ( "exact comparison accepts a NaN witness",
-        bound_witness "nan" "nan" "ret v== #w" `Valid );
+        bound_witness "nan" "nan" "(ret v== #w)" `Valid );
       ( "label keeps a post-only witness local during verification",
         check_call
           {|
