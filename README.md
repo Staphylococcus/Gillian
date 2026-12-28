@@ -22,7 +22,7 @@ You can view the latest documentation [here](https://GillianPlatform.github.io).
 
 ### JSON report for total verification
 
-Use `--total-report FILE` with `verify --total` to read case results without
+Use `--proof-report FILE` with `verify --total` to read case results without
 parsing logs. For example, from the repository root, run the mixed GIL
 fixture with two requested bindings.
 
@@ -31,8 +31,8 @@ dune build Gillian-JS/bin/gillian_js.exe
 out=$(mktemp -d)
 _build/default/Gillian-JS/bin/gillian_js.exe verify -a --total \
   Gillian-JS/regressions/total-report/mixed.gil \
-  --total-report "$out/cases.json" \
-  --total-witness='#n' --total-witness='#missing'
+  --proof-report "$out/cases.json" \
+  --proof-witness='#n' --proof-witness='#missing'
 ```
 
 The fixture intentionally exits with code 124. It proves independent cases,
@@ -84,7 +84,7 @@ preprocessing. A split case still has one result. Execution order can change.
 | `unproved` | A definitive failure takes precedence over unresolved checks. The `diagnostic` object records its `msg`, nullable `in_target` and `loc`, and boolean `is_preprocessing`. |
 
 A non-null `loc` gives `loc_source`, `loc_start` and `loc_end`. Each position
-has `pos_line` and `pos_column`. Repeat `--total-witness='#name'` to include a
+has `pos_line` and `pos_column`. Repeat `--proof-witness='#name'` to include a
 [`bindings` object](#reading-a-failed-checks-scalar-bindings) on each
 `unproved` result. Only the requested logical names appear, once each.
 Without that option Gillian omits `bindings`.

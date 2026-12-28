@@ -39,7 +39,7 @@ def rejected(path, expected):
 
 def mixed(root, name, *args):
     path = root / name
-    verify(root, 124, "--total", "--total-report", path, *args)
+    verify(root, 124, "--total", "--proof-report", path, *args)
     results = read_report(path, set(EXPECTED))
     assert {k: v["verdict"] for k, v in results.items()} == EXPECTED
     assert all("bindings" not in v for k, v in results.items() if k != HELPER)
@@ -48,15 +48,16 @@ def mixed(root, name, *args):
 
 def selections(root):
     verify(root, 124, "--total")
-    verify(root, 0, "--total", "--proc=independent")
+    for flag in ("--t", "--to", "--tot", "--tota", "--total"):
+        verify(root, 0, flag, "--proc=independent")
     assert not list(root.glob("*.json"))
     baseline = mixed(root, "off.json")
     assert "bindings" not in baseline[HELPER]
     before = mixed(root, "before.json", "--proof-dependency=helper:independent",
-                   "--total-witness=#n")
+                   "--proof-witness=#n")
     after = mixed(root, "after.json", "--proof-dependency=independent:caller",
-                  "--total-witness=#missing", "--total-witness=#n",
-                  "--total-witness=#n")
+                  "--proof-witness=#missing", "--proof-witness=#n",
+                  "--proof-witness=#n")
     independent = ("procedure", "independent", 0)
     assert list(before).index(independent) < list(before).index(HELPER)
     assert list(after).index(independent) > list(after).index(HELPER)
@@ -69,30 +70,30 @@ def selections(root):
 
     for name, status in [("independent", 0), ("helper", 1), ("impossible", 124)]:
         path = root / (name + ".json")
-        verify(root, status, "--total", "--proc=" + name, "--total-report", path)
+        verify(root, status, "--total", "--proc=" + name, "--proof-report", path)
         expected = {key for key in EXPECTED if key[1] == name}
         assert read_report(path, expected) == {key: baseline[key] for key in expected}
     path = root / "procedures.json"
-    verify(root, 124, "--total", "--procs-only", "--total-report", path)
+    verify(root, 124, "--total", "--procs-only", "--proof-report", path)
     read_report(path, set(EXPECTED) - {LEMMA})
     path = root / "explicit.json"
     verify(root, 0, "--total", "--proc=independent", "--proc=independent",
-           "--lemma=Identity", "--total-report", path)
+           "--lemma=Identity", "--proof-report", path)
     read_report(path, {key for key in EXPECTED if key[1] in {"Identity", "independent"}})
 
 
 def invalid(root):
     path = root / "invalid.json"
-    verify(root, 124, "--total-report", path)
-    verify(root, 124, "--total", "--total-witness=#n")
-    verify(root, 124, "--total", "--incremental", "--total-report", path)
-    verify(root, 124, "--total", "--total-report", path, "--total-witness=n")
-    verify(root, 124, "--total", "--total-report", path, "--proc=absent")
+    verify(root, 124, "--proof-report", path)
+    verify(root, 124, "--total", "--proof-witness=#n")
+    verify(root, 124, "--total", "--incremental", "--proof-report", path)
+    verify(root, 124, "--total", "--proof-report", path, "--proof-witness=n")
+    verify(root, 124, "--total", "--proof-report", path, "--proc=absent")
     assert not path.exists()
-    verify(root, 124, "--total", "--total-report", path, "--lemma=Identity")
+    verify(root, 124, "--total", "--proof-report", path, "--lemma=Identity")
     rejected(path, {LEMMA})
     original = path.read_bytes()
-    verify(root, 124, "--total", "--total-report", path, "--proc=independent")
+    verify(root, 124, "--total", "--proof-report", path, "--proc=independent")
     assert path.read_bytes() == original
 
 
@@ -121,7 +122,7 @@ proc extra{i}(n) {{ ret := n; return }};
     fixture.write_text(FIXTURE.read_text() + extra)
     path = root / "interrupted.json"
     with subprocess.Popen([BINARY, "verify", fixture, "-a", "--total",
-                           "--total-report", path], cwd=root,
+                           "--proof-report", path], cwd=root,
                           stdout=subprocess.DEVNULL) as process:
         try:
             deadline = time.monotonic() + 30

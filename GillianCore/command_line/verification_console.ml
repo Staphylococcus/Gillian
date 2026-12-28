@@ -24,19 +24,21 @@ module Make
     in
     Arg.(value & flag & info [ "total" ] ~doc)
 
-  let total_report =
+  (* Keep --total as the only option with its prefix. Cmdliner accepts even
+     --t as an abbreviation, while a one-letter alias would define -t. *)
+  let proof_report =
     let doc =
       "Write a versioned JSON result for each original case to a new FILE. \
        Requires --total. Only a complete report supplies evidence."
     in
-    Arg.(value & opt (some string) None & info [ "total-report" ] ~doc ~docv:"FILE")
+    Arg.(value & opt (some string) None & info [ "proof-report" ] ~doc ~docv:"FILE")
 
-  let total_witness =
+  let proof_witness =
     let doc =
       "Request a logical variable (for example '#n') from each failed check's \
-       saved model. Repeat for more names. Requires --total-report."
+       saved model. Repeat for more names. Requires --proof-report."
     in
-    Arg.(value & opt_all string [] & info [ "total-witness" ] ~doc ~docv:"NAME")
+    Arg.(value & opt_all string [] & info [ "proof-witness" ] ~doc ~docv:"NAME")
 
   let procs_only =
     let doc = "Only verify procs." in
@@ -297,11 +299,11 @@ module Make
     let r =
       match (report_path, witness_names) with
       | None, [] -> verify files already_compiled outfile_opt no_unfold incremental
-      | None, _ -> Gillian_result.operation_error "--total-witness requires --total-report."
+      | None, _ -> Gillian_result.operation_error "--proof-witness requires --proof-report."
       | Some _, _ when not total || incremental ->
-          Gillian_result.operation_error "--total-report requires fresh verification with --total."
+          Gillian_result.operation_error "--proof-report requires fresh verification with --total."
       | Some _, names when not (List.for_all Names.is_lvar_name names) ->
-          Gillian_result.operation_error "--total-witness requires a logical name starting with #."
+          Gillian_result.operation_error "--proof-witness requires a logical name starting with #."
       | Some path, names ->
           verify ~report:(path, Containers.SS.of_list names)
             files already_compiled outfile_opt no_unfold incremental
@@ -317,7 +319,7 @@ module Make
       const verify_once $ files $ already_compiled $ output_gil $ no_unfold
       $ stats $ no_lemma_proof $ manual $ incremental $ proc_arg $ lemma_arg
       $ procs_only $ total $ closed_entry $ closed_initializer $ proof_dependency
-      $ proof_inline_before $ proof_final_local $ total_report $ total_witness)
+      $ proof_inline_before $ proof_final_local $ proof_report $ proof_witness)
 
   let verify_info =
     let doc = "Verifies a file of the target language" in
