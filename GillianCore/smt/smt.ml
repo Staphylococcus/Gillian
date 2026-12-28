@@ -3534,11 +3534,14 @@ let seeded_model fs gamma =
               (if op = FLessThan then floor n +. 1. else n) acc
           | None -> acc)
       | _ -> acc) fs guesses in
-    (* Fixed rounds bound cyclic inequalities deterministically. No fixed
-       point, feasibility result, or arithmetic law is assumed. *)
+    (* assign returns the same list on a miss and allocates on every update,
+       including increases to existing guesses. Stop on an unchanged pass.
+       Keep the round cap for cycles that continue to increase. *)
     let rec propagate remaining guesses =
       if remaining = 0 then guesses
-      else propagate (remaining-1) (step guesses) in
+      else
+        let next = step guesses in
+        if next == guesses then guesses else propagate (remaining-1) next in
     let guesses = propagate (SS.cardinal vars) initial in
     let attempt bindings =
       let query = List.fold_left (fun acc (x,n) -> Expr.Set.add

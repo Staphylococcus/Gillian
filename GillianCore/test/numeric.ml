@@ -120,6 +120,11 @@ let symbolic_remainder () =
 let remainder_witness () =
   with_total (fun () ->
       let types = Gamma.as_hashtbl (gamma ()) in
+      let role name =
+        Hashtbl.add types name Type.NumberType;
+        Expr.LVar name
+      in
+      let a = role "#a" and b = role "#b" and c = role "#c" in
       let bindings () =
         List.sort compare (List.of_seq (Hashtbl.to_seq types))
       in
@@ -173,6 +178,21 @@ let remainder_witness () =
       witness (-7.) 2. (seed "adjacent dividend" hits fs);
       witness (-11.) (-3.)
         (seed "negative divisor" hits (facts (-12.) 0. (-3.) []));
+      (* The fold visits a <= x before b <= a and c <= b. A later pass
+         raises existing guesses without changing the number of bindings. *)
+      let le = bin FLessThanEqual in
+      let chain =
+        facts (-14.) 0. (-3.)
+          [
+            le (n (-14.)) a;
+            le (n (-14.)) b;
+            le (n (-12.)) c;
+            le a x;
+            le b a;
+            le c b;
+          ]
+      in
+      witness (-11.) (-3.) (seed "propagate until guesses stabilize" hits chain);
       witness (-7.) 2.
         (check "optional guesses did not cache a decision" hits (fun () ->
              Smt.check_sat fs types));
