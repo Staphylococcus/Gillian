@@ -929,10 +929,64 @@ right: unused := s-nth("abc", x); ret := 0i; return
       | _ -> Alcotest.fail "partial proof")
   | _ -> Alcotest.fail "lost a successful or inconclusive execution path"
 
+(* Each second precondition is feasible. A spurious contradiction would
+   admit the entire summary based on the first case alone. *)
+let expect_second_failure source =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result = run (program source) in
+  match (List.map Cases.verdict slots, result) with
+  | [ Proved; Unproved { diagnostic; _ } ], Error (AnalysisFailures _) ->
+      Alcotest.(check string)
+        "second postcondition" "Couldn't satisfy postcondition" diagnostic.msg
+  | [ Proved; Vacuously_proved why ], _ ->
+      Alcotest.failf "discarded a feasible case: %s" why
+  | _, Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+  | _ -> Alcotest.fail "admitted a failing specification"
+
+let predicate_arguments pre () =
+  expect_second_failure
+    (Fmt.str
+       {|
+pure nounfold pred P(x : Int, y : Bool) : emp;
+spec answer(y)
+[[ (y == 0i) ]] [[ (ret == 0i) ]] normal;
+[[ %s ]] [[ (ret == 1i) ]] normal
+proc answer(y) { ret := 0i; return };
+|}
+       pre)
+
+let distinct_store_variable name () =
+  expect_second_failure
+    (Fmt.str
+       {|
+spec answer(x,y)
+[[ (x == 0i) * (y == 0i) ]] [[ (ret == 0i) ]] normal;
+[[ (not (x == %s)) * (y == %s) * types(%s : Int) ]] [[ (ret == 1i) ]] normal
+proc answer(x,y) { ret := 0i; return };
+|}
+       name name name)
+
+let cyclic_store_variable () =
+  expect_second_failure
+    {|
+spec answer(x,y,z)
+[[ (x == 0i) * (y == 0i) * (z == 0i) ]] [[ (ret == 0i) ]] normal;
+[[ (x v== y) * (y v== x) * (not (y == #lvar_y)) *
+   (z == #lvar_y) * types(#lvar_y : Int) ]] [[ (ret == 1i) ]] normal
+proc answer(x,y,z) { ret := 0i; return };
+|}
+
 let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ( "predicate argument shadows a later formal",
+        predicate_arguments "P(y,true)" );
+      ( "predicate argument via logical variable",
+        predicate_arguments "(y == #n) * types(#n : Int) * P(#n,true)" );
+      ("store name already in precondition", distinct_store_variable "#lvar_x");
+      ("store name control", distinct_store_variable "#j");
+      ("cycle breaker avoids an input name", cyclic_store_variable);
       ("recursive lemma support", recursive_lemma);
       ("logical sibling after unsupported command", mixed_lemma);
       ("successful and unsupported paths", incomplete_execution);

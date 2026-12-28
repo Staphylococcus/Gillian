@@ -44,6 +44,11 @@ slot. An interrupted run supplies no proof, even for an earlier successful slot.
 | `Unknown reason` | A check remains incomplete, the verifier skipped it, or required support is missing. |
 | `Proved` | All feasible checks succeed and every required supporting proof holds. |
 
+The normalizer substitutes predicate arguments simultaneously. For example,
+in a call `P(y, true)` to `P(x : Int, y : Bool)`, the integer constraint
+applies to the caller's `y`. Generated store and temporary variables avoid
+logical names already present in the precondition.
+
 The normalizer distinguishes an unsatisfiable state from a feasible state
 that disappears during memory substitution. An empty expansion, failed
 resource production, or an empty result from final simplification or
