@@ -76,6 +76,72 @@ console.assert(n + 2 > n);
 console.assert(1 / -0 === -Infinity);
 ```
 
+## Symbolic Number remainder
+
+The SMT backend implements [ECMAScript Number remainder](https://tc39.es/ecma262/2025/multipage/ecmascript-data-types-and-values.html#sec-numeric-types-number-remainder)
+for GIL `FMod`. JavaScript truncates the exact quotient toward zero. A rounded
+binary64 quotient can overflow or cross an integer boundary, and IEEE
+`fp.rem` chooses the nearest quotient (`7 % 4` must give 3). The encoding
+uses neither division on floats nor an assumption about the operands.
+
+Each call shares one SMT definition. Either sign of a zero divisor produces
+NaN. The definition tests both operands for finite integrality and magnitude
+at most 2^53 − 1. When both pass, unsigned 53-bit remainder on the magnitudes
+gives the exact result. Restoring the dividend's sign preserves negative zero.
+
+Otherwise NaN inputs and infinite dividends give NaN. A larger divisor
+magnitude, including infinity, leaves the dividend unchanged. For the other
+finite inputs write each magnitude as `m × 2^(e − 1075)`, using exponent
+field 1 and no implicit leading bit for subnormals. In units of the divisor's
+lowest bit the remainder is
+`(mx × 2^(ex − ey)) mod my`. The exponent gap ranges from 0 to 2045.
+Each of its 11 bits selects an exact integer factor. If `my` is a power of
+two, a shift and mask give the same low bits even when the shift discards
+high bits. The remainder fits in 53 bits. Scaling by 2^-52 and then by
+2^(ey − 1023) is exact even for subnormals because the final spacing is at
+least 2^-1074 and the result fits below the divisor. Finally apply the
+dividend's sign.
+
+### Reproduce
+
+Run from the repository root. Node.js only regenerates the reference vectors.
+
+```sh
+node GillianCore/test/numeric_remainder.mjs
+dune runtest GillianCore
+dune build Gillian-JS/bin/gillian_js.exe
+python3 Gillian-JS/regressions/numeric-soundness/remainder.py \
+  _build/default/Gillian-JS/bin/gillian_js.exe
+```
+
+The native differential test checks 50 edge pairs and 128 seeded pairs
+against Node.js 24.13.0 through concrete execution, constant folding,
+reduction and direct SMT. It compares NaNs by classification and all other
+results by bits. The frontend runner requires complete, non-vacuous reports
+and checks the exact diagnostics for false contracts and the optional
+`--forbid-div-by-zero` policy.
+
+### Solver observations
+
+One Linux run with OCaml 5.3.0 and Z3 4.13.3 gave the following costs.
+Wall time includes compilation and total verification of one selected
+procedure. CPU and resident memory sample the Z3 child at 10 ms intervals.
+These observations set no performance thresholds.
+
+| Contract | Wall time | Z3 CPU | Peak sampled Z3 RSS |
+| --- | ---: | ---: | ---: |
+| `integerTest` — arbitrary Number, both paths | 6.35 s | 6.17 s | 64 MiB |
+| `negativeRemainder` — two symbolic safe integers | 2.84 s | 1.82 s | 147 MiB |
+| `fractional` — nonintegral operands | 0.10 s | 0.02 s | 31 MiB |
+| `zeroDivisor` — either zero sign | 0.24 s | 0.16 s | 125 MiB |
+
+With a 100 ms SMT budget, the required `integerTest` remainder query timed
+out. Gillian returned exit 124 and verdict `unknown`. At the normal 30 s
+budget Z3 also timed out proving `x % 0.75 === x - 0.75` for
+`0.75 ≤ x < 1.5`. Counterexample search for `x % y >= 0` with integer
+`-8 ≤ x < 0` and `1 < y ≤ 4` sometimes exhausted the same budget.
+An inconclusive result establishes neither validity nor infeasibility.
+
 ## Pending integration work
 
 1. **Unrestricted verification has a regression.** Normalizing the bundled

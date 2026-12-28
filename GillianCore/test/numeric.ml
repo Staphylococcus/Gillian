@@ -66,6 +66,98 @@ let untyped_equality () =
     "numeric equality is not reflexive" true
     (Smt.is_sat fs (Gamma.as_hashtbl (gamma ())))
 
+let symbolic_remainder () =
+  let total = Gillian.Utils.Config.Verification.total in
+  let saved = !total in
+  total := true;
+  Fun.protect
+    ~finally:(fun () -> total := saved)
+    (fun () ->
+      let rem = bin FMod x y in
+      let same = bin ValueEqual in
+      check_sat "x % 1 === 0 iff x is a finite integer" false
+        [ neg (eq (eq (bin FMod x (n 1.)) (n 0.)) (Expr.UnOp (IsInt, x))) ];
+      check_sat "fractional dividend survives the guard" false
+        [ same x (n 0.5); neg (same (bin FMod x (n 1.)) x) ];
+      check_sat "fractional divisor survives the guard" false
+        [ same x (n 1.); same y (n 0.75); neg (same rem (n 0.25)) ];
+      check_sat "nested remainders can choose different branches" false
+        [
+          same x (n 7.);
+          same y (n 4.);
+          neg (same (bin FMod rem (n 1.25)) (n 0.5));
+        ];
+      check_sat "negative multiple gives numeric zero" false
+        [ same x (n (-8.)); neg (eq (bin FMod x (n 4.)) (n 0.)) ];
+      check_sat "negative integers modulo four cannot give a positive result"
+        false
+        [
+          Expr.UnOp (IsInt, x);
+          bin FLessThan x (n 0.);
+          bin FLessThan (n 0.) (bin FMod x (n 4.));
+        ];
+      check_sat "negative multiple refutes positive zero identity" true
+        [ same x (n (-8.)); neg (same (bin FMod x (n 4.)) (n 0.)) ];
+      check_sat "either zero divisor gives NaN" false
+        [ eq y (n 0.); eq rem rem ];
+      let bound = 9007199254740991. in
+      let safe =
+        [
+          Expr.UnOp (IsInt, x);
+          Expr.UnOp (IsInt, y);
+          bin FLessThanEqual (n (-.bound)) x;
+          bin FLessThan x (n 0.);
+          bin FLessThan (n 0.) y;
+          bin FLessThanEqual y (n bound);
+        ]
+      in
+      check_sat "negative safe dividend cannot yield positive zero" false
+        (same rem (n 0.) :: safe);
+      check_sat "remainder need not take the divisor's sign" true
+        [ same x (n (-7.)); same y (n 4.); bin FLessThan rem (n 0.) ])
+
+let remainder_vectors () =
+  let open Yojson.Basic.Util in
+  let number bits =
+    Int64.float_of_bits (Int64.of_string ("0x" ^ to_string bits))
+  in
+  let store = Engine.CExprEval.CStore.init [] in
+  Yojson.Basic.from_file "numeric_remainder.json"
+  |> to_list
+  |> List.iter (fun row ->
+         match List.map number (to_list row) with
+         | [ a; b; expected ] ->
+             let label = Printf.sprintf "%.17g %% %.17g" a b in
+             let check stage = function
+               | Literal.Num actual when Float.is_nan expected ->
+                   Alcotest.(check bool)
+                     (label ^ stage) true (Float.is_nan actual)
+               | Num actual ->
+                   Alcotest.(check int64)
+                     (label ^ stage)
+                     (Int64.bits_of_float expected)
+                     (Int64.bits_of_float actual)
+               | _ -> Alcotest.fail (label ^ stage)
+             in
+             let a = n a and b = n b in
+             check " concrete" (Engine.CExprEval.evaluate_binop store FMod a b);
+             (match Expr.fmod a b with
+             | Lit value -> check " folded" value
+             | _ -> Alcotest.fail (label ^ " did not fold"));
+             let raw = bin FMod a b in
+             (match Reduction.reduce_lexpr raw with
+             | Lit value -> check " reduced" value
+             | _ -> Alcotest.fail (label ^ " did not reduce"));
+             (* Submit the original operation, bypassing literal reduction. *)
+             let agrees =
+               if Float.is_nan expected then Expr.UnOp (M_isNaN, raw)
+               else bin ValueEqual raw (n expected)
+             in
+             Alcotest.(check bool)
+               (label ^ " SMT") false
+               (Smt.is_sat (Expr.Set.singleton (neg agrees)) (Hashtbl.create 0))
+         | _ -> Alcotest.fail "invalid remainder vector")
+
 let arithmetic_matrix () =
   (* Direct SMT queries ensure concrete reduction cannot mask an encoding bug.
      The expected results come from the same binary64 operations as CExprEval. *)
@@ -1014,4 +1106,6 @@ let tests =
     ("runtime constants", `Quick, runtime_constants);
     ("signed zero identity and caching", `Quick, signed_zero_identity);
     ("counterexample model", `Quick, model);
+    ("symbolic Number remainder", `Quick, symbolic_remainder);
+    ("JavaScript remainder differential", `Quick, remainder_vectors);
   ]

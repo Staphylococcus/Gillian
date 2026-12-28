@@ -1,0 +1,41 @@
+"use strict";
+/* @import ../../runtime/JS2JSIL/Internals.jsil */
+
+/** @id integerTest
+ @pre (x v== #x) * types(#x : Num)
+ @post ((ret == true) /\ (is-int #x)) \/ ((ret == false) /\ (! (is-int #x)))
+*/
+function integerTest(x) { return x % 1 === 0; }
+
+/** @id fractional
+ @pre (x v== #x) * types(#x : Num) * (0 <# #x) * (#x <# 0.75)
+ @post (ret v== #x)
+*/
+function fractional(x) { return x % 0.75; }
+
+/** @id negativeRemainder
+ @pre (x v== #x) * (y v== #y) * types(#x : Num, #y : Num) *
+      (is-int #x) * (is-int #y) * (-9007199254740991 <=# #x) * (#x <# 0) *
+      (0 <# #y) * (#y <=# 9007199254740991)
+ @post (ret <=# 0) * (! (ret v== 0))
+*/
+function negativeRemainder(x, y) { return x % y; }
+
+/** @id wrongSign
+ @pre (x v== #x) * (y v== #y) * types(#x : Num, #y : Num) *
+      (-2 <# #x) * (#x <# 0) * (2 <=# #y) * (#y <=# 4)
+ @post (0 <=# ret)
+*/
+function wrongSign(x, y) { return x % y; }
+
+/** @id wrongZero
+ @pre (x v== #x) * types(#x : Num) * (is-int #x) * (#x <# 0)
+ @post (ret v== 0)
+*/
+function wrongZero(x) { return x % 1; }
+
+/** @id zeroDivisor
+ @pre (x v== #x) * (y v== #y) * types(#x : Num, #y : Num) * (#y == 0)
+ @post (! (ret == ret))
+*/
+function zeroDivisor(x, y) { return x % y; }

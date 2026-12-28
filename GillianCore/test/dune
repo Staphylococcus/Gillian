@@ -5,7 +5,7 @@
 
 (rule
  (alias runtest)
- (deps numeric_strings.json)
+ (deps numeric_strings.json numeric_remainder.json)
  (action
   (run ./run_tests.exe -q --color=always)))
 
