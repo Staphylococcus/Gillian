@@ -771,7 +771,7 @@ module Make (SPState : PState.S) = struct
        subst ) *)
     (c_asrts'', subst', subst)
 
-  let produce_core_asrts
+  let produce_core_asrts ~on_loss
       (astate : SPState.t)
       (core_asrts : (string * Expr.t list * Expr.t list) list) : SPState.t list
       =
@@ -819,12 +819,15 @@ module Make (SPState : PState.S) = struct
          (fun current_states (a, ins, outs) ->
            let open Syntaxes.List in
            let* current_state = current_states in
-           SPState.produce current_state subst [ Asrt.CorePred (a, ins, outs) ]
-           |>
-           (* If some production fails, we ignore *)
-           List.filter_map (function
+           let results =
+             SPState.produce current_state subst [ Asrt.CorePred (a, ins, outs) ]
+           in
+           if results = [] then on_loss "Core assertion produced no states";
+           results
+           |> List.filter_map (function
              | Ok x -> Some x
              | Error msg ->
+                 on_loss "Core assertion production failed";
                  L.verbose (fun m ->
                      m
                        "One branch of produce GA failed for: %a!\n\
@@ -875,6 +878,8 @@ module Make (SPState : PState.S) = struct
 
   (** Given an assertion creates a symbolic state and a substitution *)
   let normalise_assertion
+      ?(on_infeasible = fun _ -> ())
+      ?(on_loss = fun _ -> ())
       ~(pred_defs : MP.preds_tbl_t)
       ~(init_data : SPState.init_data)
       ?(pvars : SS.t option)
@@ -941,6 +946,7 @@ module Make (SPState : PState.S) = struct
       if falsePFs pfs then (
         L.verbose (fun m ->
             m "WARNING: normalise_assertion: pure formulae false");
+        on_infeasible "Precondition reduces to false";
         Error "normalise_assertion: pure formulae false")
       else (
         L.verbose (fun m -> m "Here is the store: %a" SStore.pp store);
@@ -969,9 +975,13 @@ module Make (SPState : PState.S) = struct
         let astate = SPState.set_preds astate preds' in
         let astate = SPState.set_wands astate wands' in
         let open Syntaxes.List in
+        let produced = normalisation_phase "produce_core" (List.length c_asrts') (fun () ->
+            produce_core_asrts ~on_loss astate c_asrts') in
+        (* A satisfiable state that later vanishes is still evidence against
+           treating the original precondition as contradictory. *)
+        let feasible = ref false in
         let res =
-          let* astate = normalisation_phase "produce_core" (List.length c_asrts') (fun () ->
-            produce_core_asrts astate c_asrts') in
+          let* astate = produced in
 
           (* Step 8 -- Check if the symbolic state makes sense *)
           let mem_constraints = SPState.mem_constraints astate in
@@ -981,9 +991,11 @@ module Make (SPState : PState.S) = struct
               (mem_constraints @ PFS.to_list pfs)
               gamma)
           then (
+            feasible := true;
             (* Step 9 -- Final simplifications - TO SIMPLIFY!!! *)
             let final_subst, states = normalisation_phase "final_simplification" (PFS.length pfs) (fun () ->
                 SPState.simplify ~matching:true astate) in
+            if states = [] then on_loss "Feasible precondition lost during simplification";
             let subst = exported_subst subst final_subst in
             let+ state = states in
             L.verbose (fun m ->
@@ -995,5 +1007,7 @@ module Make (SPState : PState.S) = struct
                 m "WARNING: normalise_assertion: returning None");
             [])
         in
+        if produced <> [] && not !feasible && not !Config.under_approximation then
+          on_infeasible "All precondition states checked unsatisfiable";
         Ok res)
 end

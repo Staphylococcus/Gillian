@@ -1,5 +1,5 @@
-(** Run-local accounting for total verification. No verdicts or proof authority:
-    even an empty or interrupted case must retain its original identity. *)
+(** Run-local evidence for total verification. Case verdicts are usable only
+    after the enclosing verification has finished. *)
 open Containers
 
 type kind = Procedure | Lemma
@@ -9,6 +9,12 @@ type failure = {
   diagnostic : Gillian_result.Error.analysis_failure;
   model : Smt.model option;
 }
+
+type verdict =
+  | Vacuously_proved of string
+  | Unproved of failure
+  | Unknown of string
+  | Proved
 
 type outcome =
   | Passed
@@ -26,6 +32,8 @@ type slot = private {
   skipped : bool;
   mutable checks : check list;
   mutable preparation_errors : string list;
+  mutable pending : int;
+  mutable infeasible : string option;
 }
 
 type t
@@ -35,6 +43,14 @@ type t
 val create : ('a, int) Prog.t -> t
 
 val slots : t -> slot list
+
+(** Resolve an original case across all its expansions. An [Unproved] value
+    carries the actual failed check's diagnostic and optional model. *)
+val verdict : slot -> verdict
+
+(** Check every original before making a procedure or lemma callable. *)
+val coverage : t -> kind -> string -> unit Gillian_result.t
+
 val select : ('a, int) Prog.t -> SS.t * SS.t
 
 (** The following functions connect internal preprocessing and test indices to
@@ -53,9 +69,14 @@ val preparation_exception :
   Gillian_result.Error.t ->
   unit
 
+val infeasible : t -> kind -> string -> int -> string -> unit
 val prepare : t option -> kind -> string -> int -> int -> unit
 val find : t option -> kind -> string -> int * int -> check option
 val record : check option -> outcome -> unit
+
+(** Analyse a single final state within [run]. *)
+val analyse :
+  check option -> (unit -> unit Gillian_result.t) -> unit Gillian_result.t
 
 val run :
   check option -> (unit -> unit Gillian_result.t) -> unit Gillian_result.t

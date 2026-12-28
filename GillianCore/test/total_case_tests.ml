@@ -21,7 +21,47 @@ module Memory = struct
 end
 
 module State = Engine.SState.Make (Memory)
-module PState = Engine.PState.Make (State)
+
+(* Inject only at the two boundaries where valid source cannot force an
+   unexplained loss or deterministically exhaust a required query. *)
+module PState = struct
+  include Engine.PState.Make (State)
+
+  let fault : (int * [ `Empty | `Budget | `Unsupported ]) option ref = ref None
+
+  let matches ?on_model state subst mp kind =
+    match !fault with
+    | Some (0, `Empty) ->
+        fault := None;
+        None
+    | Some (0, `Budget) ->
+        fault := None;
+        raise Smt.SMT_unknown
+    | Some (0, `Unsupported) ->
+        fault := None;
+        Engine.Totality.unsupported "unresolved proof obligation"
+    | f ->
+        Option.iter (fun (n, event) -> fault := Some (n - 1, event)) f;
+        matches ?on_model state subst mp kind
+
+  let simplification_fault : [ `Normalization | `Final | `Budget ] option ref =
+    ref None
+
+  let simplify ?save ?kill_new_lvars ?matching state =
+    let subst, states = simplify ?save ?kill_new_lvars ?matching state in
+    match (!simplification_fault, matching) with
+    | Some `Budget, Some true ->
+        simplification_fault := None;
+        raise Smt.SMT_unknown
+    | (Some `Normalization, Some true | Some `Final, None)
+      when matching = Some true
+           || Option.is_some
+                (Engine.SStore.get (get_store state) Names.return_variable) ->
+        simplification_fault := None;
+        (subst, [])
+    | _ -> (subst, states)
+end
+
 module PC = ParserAndCompiler.Dummy
 
 module V =
@@ -38,6 +78,8 @@ let with_total ?(lemmas = []) procs f =
   Closed_entry.with_temp_directory @@ fun root ->
   Fun.protect ~finally:(fun () ->
       V.reset ();
+      PState.fault := None;
+      PState.simplification_fault := None;
       C.total := total;
       C.things_to_verify := selection;
       C.procs_to_verify := ps;
@@ -132,6 +174,9 @@ proc answer() { ret := 0i; return };
   let slots, result = run prog in
   Alcotest.(check bool)
     "totality still rejects unchecked support" true (Result.is_error result);
+  (match List.map Cases.verdict slots with
+  | [ _; Unknown why; _ ] when why <> "" -> ()
+  | _ -> Alcotest.fail "skipped case lacks a reason");
   Alcotest.(check (list (pair int bool)))
     "preserve indexes even on rejection"
     [ (0, false); (1, true); (2, false) ]
@@ -192,27 +237,55 @@ lemma claim(n)
       | _ -> Alcotest.fail "missing diagnostic or associated countermodel")
   | _ -> Alcotest.fail "case results changed with execution order"
 
-let interrupted () =
+let contradiction unfold () =
   with_total [ "answer" ] @@ fun () ->
-  let prog =
-    program
-      {|
+  let slots, result =
+    run ~unfold
+      (program
+         {|
 spec answer()
 [[ emp ]] [[ (ret == 0i) ]] normal;
 [[ (0i == 1i) ]] [[ (ret == 1i) ]] normal;
 [[ emp ]] [[ (ret == 0i) ]] normal
 proc answer() { ret := 0i; return };
-|}
+|})
   in
-  let slots, result = run ~unfold:false prog in
-  Alcotest.(check bool) "preparation stopped" true (Result.is_error result);
-  match slots with
-  | [
-   { identity = { index = 0; _ }; checks = [ { result = None; _ } ]; _ };
-   { identity = { index = 1; _ }; checks = []; preparation_errors = [ _ ]; _ };
-   { identity = { index = 2; _ }; checks = []; _ };
-  ] -> ()
-  | _ -> Alcotest.fail "lost pending test or renumbered an unprepared sibling"
+  expect_success result;
+  match List.map Cases.verdict slots with
+  | [ Proved; Vacuously_proved why; Proved ] when why <> "" -> ()
+  | _ ->
+      Alcotest.fail
+        "lost a feasible sibling or treated contradiction as an error"
+
+let support pre () =
+  with_total [ "helper"; "caller"; "a_independent" ] @@ fun () ->
+  (* Schedule the independent proof after the rejected caller. *)
+  let previous = !C.proof_dependencies in
+  Fun.protect ~finally:(fun () -> C.proof_dependencies := previous) @@ fun () ->
+  C.proof_dependencies := [ ("a_independent", "caller") ];
+  let slots, result =
+    run
+      (program
+         (Fmt.str
+            {|
+spec helper()
+[[ %s ]] [[ (ret == 1i) ]] normal
+proc helper() { ret := 0i; return };
+spec caller()
+[[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { ret := "helper"(); return };
+spec a_independent()
+[[ emp ]] [[ (ret == 0i) ]] normal
+proc a_independent() { ret := 0i; return };
+|}
+            pre))
+  in
+  Alcotest.(check bool) "reject unsupported call" true (Result.is_error result);
+  match List.map Cases.verdict slots with
+  | [ Proved; Unknown why; Unproved _ ] when why <> "" && pre = "emp" -> ()
+  | [ Proved; Unknown why; Vacuously_proved _ ] when why <> "" && pre <> "emp"
+    -> ()
+  | _ -> Alcotest.fail "unsupported call or unrelated proof misclassified"
 
 let failed_normalization () =
   with_total [ "answer" ] @@ fun () ->
@@ -376,6 +449,9 @@ proc answer() { ret := 0i; return };
   let cases_opt = Some cases in
   Cases.prepare cases_opt Lemma "answer" 0 1;
   List.iteri (Cases.prepare cases_opt Procedure "answer") [ 1; 1; 2 ];
+  (match List.map Cases.verdict (Cases.slots cases) with
+  | [ Unknown _; Unknown _; Unknown _; Unknown _ ] -> ()
+  | _ -> Alcotest.fail "pending and disappearing checks cannot prove a case");
   let jobs =
     [
       (Cases.Procedure, (0, 0));
@@ -463,6 +539,211 @@ proc answer(n) { ret := n; return };
         Gillian_result.Error.pp e
   | _ -> Alcotest.fail "missing failed postconditions"
 
+let branches ~split post =
+  program
+    (Fmt.str
+       {|
+spec answer(n, x)
+[[ (n == #n) * types(#n : Int) * (x == #x) * types(#x : Int) ]]
+[[ %s ]] normal
+proc answer(n, x) {
+  goto [n i> 0i] left right;
+left: ret := %s; return;
+right: ret := x; return
+};
+|}
+       post
+       (if split then "0i" else "x"))
+
+let mixed fault post expected () =
+  with_total [ "answer" ] @@ fun () ->
+  PState.fault := fault;
+  let slots, result = run (branches ~split:(fault = None) post) in
+  Alcotest.(check bool) "no overall success" true (Result.is_error result);
+  match slots with
+  | [ slot ] -> (
+      let outcomes =
+        List.concat_map (fun (c : Cases.check) -> c.outcomes) slot.checks
+      in
+      let passed =
+        List.exists
+          (function
+            | Cases.Passed -> true
+            | _ -> false)
+          outcomes
+      in
+      match (expected, Cases.verdict slot) with
+      | `Unknown, Unknown why when why <> "" && passed -> ()
+      | `Failed, Unproved { model = Some model; diagnostic } ->
+          Alcotest.(check bool)
+            "same diagnostic and model" true
+            (List.exists
+               (function
+                 | Cases.Failed f -> (
+                     f.diagnostic == diagnostic
+                     &&
+                     match f.model with
+                     | Some m -> m == model
+                     | _ -> false)
+                 | _ -> false)
+               outcomes);
+          Alcotest.(check bool)
+            "also observed sibling" true
+            (if fault = None then passed
+             else
+               List.exists
+                 (function
+                   | Cases.Incomplete _ -> true
+                   | _ -> false)
+                 outcomes)
+      | _ -> Alcotest.fail "missing branch, verdict or model")
+  | _ -> Alcotest.fail "lost original case"
+
+let simplification_loss fault () =
+  with_total [ "answer" ] @@ fun () ->
+  PState.simplification_fault := Some fault;
+  let slots, result = run (program answer) in
+  match (List.map Cases.verdict slots, result) with
+  | [ Unknown why ], Error _
+    when why <> "" && Option.is_none !PState.simplification_fault -> ()
+  | _ -> Alcotest.fail "unexplained loss cannot prove vacuity"
+
+let vacuous_lemma () =
+  with_total ~lemmas:[ "Identity" ] [ "answer" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         {|
+lemma Identity(n)
+[[ (false) ]] [[ (#n == #n) ]] [* assert (#n == #n) *]
+spec answer(n)
+[[ (n == #n) * types(#n : Int) ]] [[ (ret == #n) ]] normal
+proc answer(n) { apply Identity(n); ret := n; return };
+|})
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Unknown _; Vacuously_proved why ], Error (OperationError _) when why <> ""
+    -> ()
+  | _ -> Alcotest.fail "vacuous lemma cannot support a feasible call"
+
+let pruned () =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         {|
+pure pred Choice(n : Int) : (n == 0i), (n == 1i);
+spec answer(n)
+[[ (n == #n) * Choice(#n) * (#n == 0i) ]] [[ (ret == 0i) ]] normal
+proc answer(n) { ret := n; return };
+|})
+  in
+  expect_success result;
+  match List.map Cases.verdict slots with
+  | [ Proved ] -> ()
+  | _ -> Alcotest.fail "checked pruning must preserve a feasible proof"
+
+let lost_sibling fault () =
+  with_total [ "answer" ] @@ fun () ->
+  PState.simplification_fault := Some fault;
+  let slots, result =
+    run
+      (program
+         {|
+pure pred Choice(n : Int) : (n == 0i), (n == 1i);
+spec answer(n)
+[[ (n == #n) * Choice(#n) ]] [[ (ret == 0i) ]] normal
+proc answer(n) { ret := 0i; return };
+|})
+  in
+  match (slots, result) with
+  | ( [ ({ checks = [ { outcomes = [ Passed ]; _ } ]; _ } as slot) ],
+      Error (OperationError _) ) -> (
+      match Cases.verdict slot with
+      | Unknown _ -> ()
+      | _ -> Alcotest.fail "lost sibling proved")
+  | _ -> Alcotest.fail "lost or silently dropped a sibling"
+
+let empty_group () =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result =
+    run ~unfold:false
+      (program
+         {|
+spec answer()
+[[ (0i == 1i) ]] [[ (ret == 42i) ]] normal
+proc answer() { ret := 42i; return };
+|})
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Vacuously_proved _ ], Error (OperationError _) -> ()
+  | _ ->
+      Alcotest.fail
+        "empty group should retain its verdict and reject native success"
+
+let explicit_unfold n () =
+  with_total ~lemmas:[ "CheckChoice" ] [ "answer" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         (Fmt.str
+            {|
+pure nounfold pred Choice(n : Int) : (n == 0i), (n == 1i);
+lemma CheckChoice(n)
+[[ types(#n : Int) * Choice(#n) * (#n == %di) ]]
+[[ (#n == %di) ]]
+[* unfold Choice(#n) *]
+spec answer(n)
+[[ (n == #n) * types(#n : Int) * Choice(#n) * (#n == %di) ]]
+[[ (ret == %di) ]] normal
+proc answer(n) { apply CheckChoice(n); ret := n; return };
+|}
+            n n n n))
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Proved; Proved ], Ok () when n = 0 -> ()
+  | [ Unknown _; Unknown _ ], Error (OperationError _) when n = 2 -> ()
+  | _ ->
+      Alcotest.fail
+        "explicit unfold conflated checked pruning with no completed proof"
+
+let scoped_summary () =
+  with_total [ "helper"; "outside"; "inside" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         {|
+spec helper(n)
+[[ (n == #n) * (#n == 0i) ]] [[ (ret == 0i) ]] normal;
+[[ (n == #n) * (#n == 0i) * (#n == 1i) ]] [[ (ret == 0i) ]] normal
+proc helper(n) { ret := n; return };
+spec outside()
+[[ emp ]] [[ (ret == 0i) ]] normal
+proc outside() { ret := "helper"(1i); return };
+spec inside()
+[[ emp ]] [[ (ret == 0i) ]] normal
+proc inside() { ret := "helper"(0i); return };
+|})
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Proved; Vacuously_proved _; Proved; Unproved _ ], Error _ -> ()
+  | _ ->
+      Alcotest.fail
+        "summary escaped its feasible precondition or lost a valid call"
+
+let exhaustion () =
+  with_total [ "answer" ] @@ fun () ->
+  let saved = !Config.max_branching in
+  Fun.protect ~finally:(fun () -> Config.max_branching := saved) @@ fun () ->
+  Config.max_branching := 1;
+  let slots, result = run (branches ~split:false "(ret == #x)") in
+  match (List.map Cases.verdict slots, result) with
+  | [ Unknown why ], Error (OperationError message)
+    when why = message
+         && String.starts_with
+              ~prefix:"Unsupported totality proof: exploration budget" why -> ()
+  | _ -> Alcotest.fail "exploration exhaustion must leave an inconclusive case"
+
 let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
@@ -470,7 +751,29 @@ let tests =
       ("missing requested procedure", missing false);
       ("missing requested lemma", missing true);
       ("procedure expansion", split);
-      ("interrupted normalization", interrupted);
+      ("explicit unfold with live alternative", explicit_unfold 0);
+      ("explicit unfold without outcomes", explicit_unfold 2);
+      ("vacuous lemma", vacuous_lemma);
+      ("summary scope after pruning", scoped_summary);
+      ("empty group", empty_group);
+      ("checked pruning", pruned);
+      ("lost normalization sibling", lost_sibling `Normalization);
+      ("required precondition query unresolved", lost_sibling `Budget);
+      ("normalization loss", simplification_loss `Normalization);
+      ("final simplification loss", simplification_loss `Final);
+      ("exploration budget", exhaustion);
+      ("pass with empty match", mixed (Some (0, `Empty)) "(ret == #x)" `Unknown);
+      ( "pass with unsupported sibling",
+        mixed (Some (1, `Unsupported)) "(ret == #x)" `Unknown );
+      ("pass with failure", mixed None "(ret i< 10i)" `Failed);
+      ( "failure before solver exhaustion",
+        mixed (Some (1, `Budget)) "(ret i< 10i)" `Failed );
+      ( "failure after solver exhaustion",
+        mixed (Some (0, `Budget)) "(ret i< 10i)" `Failed );
+      ("contradiction", contradiction true);
+      ("contradiction without unfolding", contradiction false);
+      ("unproved support", support "emp");
+      ("vacuous support", support "(0i == 1i)");
       ("raised normalization failure", failed_normalization);
       ("invalid final local", failed_final_local);
       ("failed middle matching plan", failed_plan);

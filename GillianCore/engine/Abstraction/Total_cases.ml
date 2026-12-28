@@ -1,5 +1,5 @@
-(** Run-local accounting for total verification. No verdicts or proof authority:
-    even an empty or interrupted case must retain its original identity. *)
+(** Run-local evidence for total verification. Case verdicts are usable only
+    after the enclosing verification has finished. *)
 open Containers
 
 type kind = Procedure | Lemma
@@ -9,6 +9,12 @@ type failure = {
   diagnostic : Gillian_result.Error.analysis_failure;
   model : Smt.model option;
 }
+
+type verdict =
+  | Vacuously_proved of string
+  | Unproved of failure
+  | Unknown of string
+  | Proved
 
 type outcome =
   | Passed
@@ -26,6 +32,8 @@ type slot = {
   skipped : bool;
   mutable checks : check list;
   mutable preparation_errors : string list;
+  mutable pending : int;
+  mutable infeasible : string option;
 }
 
 type expansion = { slot : slot; mutable generated : check array }
@@ -65,6 +73,8 @@ let create prog : t =
                skipped = skipped || excluded;
                checks = [];
                preparation_errors = [];
+               pending = 1;
+               infeasible = None;
              })
            skipped)
     in
@@ -101,6 +111,73 @@ let slots (t : t) =
   Hashtbl.fold (fun _ target acc -> Array.to_list target.original @ acc) t []
   |> List.sort (fun a b -> Stdlib.compare a.identity b.identity)
 
+let check_reason check =
+  match (check.result, check.outcomes) with
+  | None, _ -> Some "Check did not finish"
+  | Some (Error error), _ -> Some (Gillian_result.Error.show_brief error)
+  | Some (Ok ()), [] -> Some "Check produced no outcomes"
+  | Some (Ok ()), outcomes ->
+      List.find_map
+        (function
+          | Vanished ->
+              Some "Final state lost during simplification or matching"
+          | Incomplete error -> Some (Gillian_result.Error.show_brief error)
+          | Passed | Failed _ -> None)
+        outcomes
+
+(* Select one whole failure, preferring one with its own model. No other
+   outcome, including an unresolved query, can replace its diagnostic. *)
+let failure checks =
+  List.fold_left
+    (fun best check ->
+      List.fold_left
+        (fun best outcome ->
+          match (best, outcome) with
+          | Some { model = Some _; _ }, _ -> best
+          | _, Failed f -> Some f
+          | _ -> best)
+        best check.outcomes)
+    None checks
+
+let verdict slot =
+  match (slot.checks, slot.preparation_errors, slot.infeasible) with
+  | _ when slot.skipped -> Unknown "Skipped verification"
+  | [], [], Some why when slot.pending = 0 -> Vacuously_proved why
+  | _ -> (
+      match (failure slot.checks, slot.preparation_errors) with
+      | Some f, _ -> Unproved f
+      | _, why :: _ -> Unknown why
+      | _ when slot.pending <> 0 ->
+          Unknown "Precondition preparation did not finish"
+      | _ when slot.checks = [] ->
+          Unknown "No generated checks or evidence of infeasibility"
+      | _ -> (
+          match List.find_map check_reason slot.checks with
+          | Some why -> Unknown why
+          | None -> Proved))
+
+(* Only feasible cases supply a callable plan. Preserve the legacy CLI's
+   rejection of an entirely empty proof, independently of case verdicts. *)
+let coverage (t : t) kind name =
+  let original = (Hashtbl.find t (kind, name)).original in
+  let rec check i feasible =
+    if i = Array.length original then
+      if feasible then Ok ()
+      else
+        Gillian_result.operation_error
+          (name
+         ^ " precondition could not be normalized; proof coverage is \
+            incomplete. No feasible cases.")
+    else
+      match verdict original.(i) with
+      | Proved -> check (i + 1) true
+      | Vacuously_proved _ -> check (i + 1) feasible
+      | Unknown why -> Gillian_result.operation_error (name ^ ": " ^ why)
+      | Unproved f ->
+          Error (Gillian_result.Error.AnalysisFailures [ f.diagnostic ])
+  in
+  check 0 false
+
 (* Assign ownership as the expander emits each group, including zero outputs.
    Never match on assertion contents or on the order tests later execute. *)
 let expand (cases : t option) kind name f inputs =
@@ -114,6 +191,7 @@ let expand (cases : t option) kind name f inputs =
         List.mapi
           (fun i input ->
             let group = f i input in
+            target.original.(i).pending <- List.length group;
             List.iter
               (fun _ -> owners := expansion target.original.(i) :: !owners)
               group;
@@ -141,12 +219,19 @@ let prepare cases kind name index count =
       let parent = lookup t kind name index in
       if Array.length parent.generated <> 0 then
         invalid_arg "Repeated case preparation";
+      if count > 0 then parent.slot.pending <- parent.slot.pending - 1;
       parent.generated <-
         Array.init count (fun _ ->
             let check = { outcomes = []; result = None } in
             parent.slot.checks <- check :: parent.slot.checks;
             check))
     cases
+
+(* Resolve just this expansion. Its siblings may still be feasible. *)
+let infeasible cases kind name index reason =
+  let slot = (lookup cases kind name index).slot in
+  slot.pending <- slot.pending - 1;
+  slot.infeasible <- Some reason
 
 let find cases kind name (index, part) =
   Option.map (fun t -> (lookup t kind name index).generated.(part)) cases
@@ -171,6 +256,28 @@ let preparation_exception ?part cases kind name index error =
       | _ -> ())
     cases
 
+(* A required query can fail for a single final state. Preserve its result
+   and continue examining siblings. Internal errors still interrupt the run. *)
+let analyse check f =
+  let incomplete error =
+    record check (Incomplete error);
+    Error error
+  in
+  match f () with
+  | result -> result
+  | exception Smt.SMT_unknown when Option.is_some check ->
+      incomplete
+        (Gillian_result.Error.OperationError "Required solver query unresolved")
+  | exception Gillian_result.Exc.Gillian_error (OperationError _ as error)
+    when Option.is_some check -> incomplete error
+  | exception
+      Gillian_result.Exc.Gillian_error (AnalysisFailures errors as error)
+    when Option.is_some check ->
+      List.iter
+        (fun diagnostic -> record check (Failed { diagnostic; model = None }))
+        errors;
+      Error error
+
 let run check f =
   Option.iter
     (fun check ->
@@ -191,7 +298,16 @@ let run check f =
                   (fun diagnostic -> Failed { diagnostic; model = None })
                   errors
                 @ check.outcomes
-        | Error error -> check.outcomes <- Incomplete error :: check.outcomes
+        | Error error ->
+            if
+              raised
+              || not
+                   (List.exists
+                      (function
+                        | Incomplete e -> e == error
+                        | _ -> false)
+                      check.outcomes)
+            then check.outcomes <- Incomplete error :: check.outcomes
         | Ok () -> ());
         check.result <- Some result)
       check;
@@ -199,6 +315,9 @@ let run check f =
   in
   match f () with
   | result -> finish ~raised:false result
+  | exception Smt.SMT_unknown when Option.is_some check ->
+      finish ~raised:true
+        (Gillian_result.operation_error "Required solver query unresolved")
   | exception (Gillian_result.Exc.Gillian_error error as exn) ->
       let bt = Printexc.get_raw_backtrace () in
       ignore (finish ~raised:true (Error error));

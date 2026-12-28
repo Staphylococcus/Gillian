@@ -32,7 +32,36 @@ distinct. An empty slot alone establishes no proof. A failed pure postcondition
 can retain the model of its own surviving match error. Gillian discards models
 from recovered alternatives and leaves ambiguous failures without a model.
 
-Run the controls from the repository root with
+### Interpreting total verification
+
+After verification finishes, call `Engine.Total_cases.verdict` on each original
+slot. An interrupted run supplies no proof, even for an earlier successful slot.
+
+| Verdict | Evidence |
+| --- | --- |
+| `Vacuously_proved reason` | The precondition reduces to false, or every expansion produces states and the solver rejects all of them as unsatisfiable. |
+| `Unproved failure` | A definitive failure takes precedence over unresolved siblings. The failure keeps its diagnostic and any model from the same check. |
+| `Unknown reason` | A check remains incomplete, the verifier skipped it, or required support is missing. |
+| `Proved` | All feasible checks succeed and every required supporting proof holds. |
+
+The normalizer distinguishes an unsatisfiable state from a feasible state
+that disappears during memory substitution. An empty expansion, failed
+resource production, or an empty result from final simplification or
+postcondition matching cannot establish a proof. In total mode the matcher
+can exhaust its alternatives without producing a match or a diagnostic.
+The verifier treats that result as inconclusive. The same rule covers a
+procedure or lemma with no completed outcomes, an unresolved required solver
+query, or exhausted exploration. Checked pruning can leave a valid proof
+when another feasible alternative succeeds.
+
+Only feasible cases contribute to callable summaries. The verifier checks
+every original case before admitting a summary and retains the surviving
+precondition guards. An entirely vacuous group supplies no callable summary
+and keeps the CLI's nonzero exit. A local failure can block a caller while
+independent checks continue. The CLI exit status describes the whole run.
+
+See the [explicit-unfold controls](Gillian-JS/regressions/explicit-unfold-totality/README.md#case-verdicts)
+for examples of all four verdicts. Run the controls from the repository root with
 `dune exec GillianCore/test/run_tests.exe -- test "Total cases"`.
 
 # License

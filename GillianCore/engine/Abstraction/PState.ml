@@ -1600,7 +1600,7 @@ module Make (State : SState.S) :
     match matching_results with
     | [] ->
         let () =
-          L.verbose (fun fmt -> fmt "PSTATE.matches: vacuously successful")
+          L.verbose (fun fmt -> fmt "PSTATE.matches: no matching outcomes")
         in
         None
     | _ ->

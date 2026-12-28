@@ -139,6 +139,10 @@ struct
   let preparing ?part cases kind name id loc f =
     let report = Total_cases.preparation_exception ?part cases kind name id in
     try f () with
+    | Smt.SMT_unknown when Option.is_some cases ->
+        let error = Gillian_result.Error.OperationError "Required solver query unresolved" in
+        report error;
+        raise (Gillian_result.Exc.Gillian_error error)
     | Gillian_result.Exc.Gillian_error error as exn ->
         let bt = Printexc.get_raw_backtrace () in
         report error;
@@ -153,6 +157,14 @@ struct
         in
         report error;
         raise (Gillian_result.Exc.Gillian_error error)
+
+  (* A preparation query can interrupt one expansion. Its original slot
+     already owns the reason. Keep preparing independent cases. *)
+  let prepare_expansion cases f =
+    match f () with
+    | tests -> tests
+    | exception Gillian_result.Exc.Gillian_error (OperationError _)
+      when Option.is_some cases -> []
 
   let testify
       ?cases
@@ -434,35 +446,49 @@ struct
             (Some test, Some ((pre', snd pre), posts, verifier_scope))
     in
     Gillian_result.with_target func_or_lemma_name @@ fun () ->
+    prepare_expansion cases @@ fun () ->
     (* Keep returned errors outside the handler: they already carry a reason. *)
-    match
+    let infeasible = ref None in
+    let normalized =
       preparing cases kind name id (snd pre) (fun () ->
           Normaliser.normalise_assertion ~init_data ~pred_defs:preds
+            ~on_infeasible:(fun reason -> infeasible := Some reason)
+            ~on_loss:(Total_cases.preparation_error cases kind name id)
             ~pvars:(SS.of_list params) (fst pre))
-    with
-    | Error reason when !Config.Verification.total ->
-        Total_cases.preparation_error cases kind name id reason;
+    in
+    match cases, normalized with
+    | Some inventory, (Error _ | Ok []) ->
+        (match !infeasible, normalized with
+        | Some why, _ -> Total_cases.infeasible inventory kind name id why
+        | None, Error why -> Total_cases.preparation_error cases kind name id why
+        | None, Ok _ -> Total_cases.preparation_error cases kind name id "No normalized states");
+        Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0)
+          (if Result.is_error normalized then "error" else "empty");
+        []
+    | None, Error _ when !Config.Verification.total ->
         Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0) "error";
         Totality.unsupported
           (name
          ^ " precondition could not be normalized; proof coverage is \
             incomplete.")
-    | Error _ ->
+    | None, Error _ ->
         Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0) "error";
         [ (None, None) ]
-    | Ok [] when !Config.Verification.total ->
-        Total_cases.preparation_error cases kind name id "No normalized states";
+    | None, Ok [] when !Config.Verification.total ->
         Preparation_provenance.normalised preparation_origin ~to_verify (fun () -> 0) "empty";
         Totality.unsupported (name ^ " has no normalized precondition cases.")
-    | Ok normalised_assertions ->
+    | _, Ok normalised_assertions ->
         Preparation_provenance.normalised preparation_origin ~to_verify
           (fun () -> List.length normalised_assertions) "ok";
         if to_verify then
           Total_cases.prepare cases kind name id (List.length normalised_assertions);
         List.mapi
           (fun part state ->
-            preparing ~part cases kind name id (snd pre) (fun () ->
-                test_of_normalised_state part state))
+            try
+              preparing ~part cases kind name id (snd pre) (fun () ->
+                  test_of_normalised_state part state)
+            with Gillian_result.Exc.Gillian_error (OperationError _)
+              when Option.is_some cases -> (None, None))
           normalised_assertions
 
   let testify_sspec
@@ -565,7 +591,12 @@ struct
             (id + 1, new_tests @ tests, new_specs @ sspecs))
           (0, [], []) spec.spec_sspecs
       in
-      let new_spec = { spec with spec_sspecs } in
+      (* A wholly infeasible group has no executable tests and never supplies a
+       summary. Retain its declaration for call resolution. *)
+      let new_spec =
+        if Option.is_some cases && spec_sspecs = [] then spec
+        else { spec with spec_sspecs }
+      in
       L.verbose (fun m -> m "Simplified SPECS:@\n@[%a@]@\n" Spec.pp new_spec);
       (tests, new_spec)
 
@@ -620,13 +651,13 @@ struct
     in
     let () =
       match specs with
-      | [] ->
+      | [] when Option.is_none cases ->
           raise
             (Failure
                (Printf.sprintf "Could not testify lemma %s" lemma.lemma_name))
       | _ -> ()
     in
-    (tests, { lemma with lemma_specs = specs })
+    (tests, if specs = [] then lemma else { lemma with lemma_specs = specs })
 
   let analyse_result ?on_model (subst : SSubst.t) (test : t) (state : SPState.t) :
       bool option =
@@ -704,6 +735,9 @@ struct
     let model = ref None in
     let on_model = Option.map (fun _ m -> model := Some m) check in
     match analyse_result ?on_model subst test final_state with
+    | None when !Config.Verification.total ->
+        Total_cases.record check Vanished;
+        Totality.unsupported "Final state lost during simplification or postcondition matching."
     | None ->
         Total_cases.record check Vanished;
         let () =
@@ -879,7 +913,8 @@ struct
       let result =
         List.fold_left
           (fun acc ret ->
-            let res = analyse_proc_result ?check test flag ret in
+            let res = Total_cases.analyse check (fun () ->
+                analyse_proc_result ?check test flag ret) in
             Gillian_result.merge acc res)
           (Ok ()) rets
       in
@@ -895,19 +930,16 @@ struct
       print_vanish ();
       Ok ())
     else
-      let errors =
-        rets
-        |> List.filter_map @@ fun final_state ->
-           let empty_store = SStore.init [] in
-           let final_state = SPState.set_store final_state empty_store in
-           match analyse_final_state check test final_state with
-           | Ok () -> None
-           | Error e -> Some e
-      in
       let result =
-        match errors with
-        | [] -> Ok ()
-        | _ -> Error (Gillian_result.Error.AnalysisFailures errors)
+        List.fold_left
+          (fun acc final_state ->
+            let result = Total_cases.analyse check (fun () ->
+                let final_state = SPState.set_store final_state (SStore.init []) in
+                match analyse_final_state check test final_state with
+                | Ok () -> Ok ()
+                | Error e -> Error (Gillian_result.Error.AnalysisFailures [e])) in
+            Gillian_result.merge acc result)
+          (Ok ()) rets
       in
       print_success_or_failure (Result.is_ok result);
       result
@@ -1334,30 +1366,24 @@ struct
     Printf.printf "Running symbolic tests: %f\n" (cur_time -. !start_time);
     let result =
       let lemma_names = ProofDependencies.order_lemmas prog lnames_to_verify in
-      let groups =
-        List.map
-          (fun name ->
-            let cases = List.filter (fun test -> test.name = name) tests' in
-            if !Config.Verification.total && cases = [] then
-              Totality.unsupported (name ^ " has no checked lemma proof cases.");
-            cases)
-          lemma_names
-        @
-        match total_order with
-        | None -> List.map (fun test -> [ test ]) tests
-        | Some names ->
-            List.map
-              (fun name ->
-                let cases = List.filter (fun test -> test.name = name) tests in
-                if cases = [] then
-                  Totality.unsupported (name ^ " has no totality proof cases.");
-                cases)
-              names
+      let group kind tests name =
+        let group = List.filter (fun test -> test.name = name) tests in
+        if !Config.Verification.total && group = [] && Option.is_none cases then
+          Totality.unsupported (name ^ " has no checked proof cases.");
+        (kind, name, group)
       in
-      let run_test prog test =
-        let kind =
-          if Option.is_none test.flag then Total_cases.Lemma else Procedure
-        in
+      let groups =
+        List.map (group Total_cases.Lemma tests') lemma_names
+        @ match total_order with
+          | None -> List.map (fun test -> (Total_cases.Procedure, test.name, [ test ])) tests
+          | Some names -> List.map (group Total_cases.Procedure tests) names
+      in
+      let continue = function
+        | Error (Gillian_result.Error.OperationError _) when Option.is_some cases ->
+            true
+        | result -> Gillian_result.should_continue result
+      in
+      let run_test prog kind test =
         let check = Total_cases.find cases kind test.name test.id in
         Total_cases.run check @@ fun () ->
         if SS.mem test.name !Config.Verification.closed_initializers then
@@ -1371,15 +1397,28 @@ struct
       let rec aux prog groups acc =
         match groups with
         | [] -> acc
-        | _ when not (Gillian_result.should_continue acc) -> acc
-        | group :: groups ->
+        | _ when not (continue acc) -> acc
+        | (kind, name, group) :: groups ->
             let res =
               List.fold_left
                 (fun acc test ->
-                  if Gillian_result.should_continue acc then
-                    Gillian_result.merge acc (run_test prog test)
+                  if continue acc then
+                    let result =
+                      (* The check has already recorded a raised result. Only
+                         local proof errors permit more independent work. *)
+                      try run_test prog kind test with
+                      | Gillian_result.Exc.Gillian_error
+                          ((OperationError _ | AnalysisFailures _) as error)
+                        when Option.is_some cases -> Error error
+                    in
+                    Gillian_result.merge acc result
                   else acc)
                 (Ok ()) group
+            in
+            let res =
+              match cases, res with
+              | Some inventory, Ok () -> Total_cases.coverage inventory kind name
+              | _ -> res
             in
             let prog =
               match group with
