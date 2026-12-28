@@ -903,7 +903,9 @@ struct
       (test : t)
       (flag : Flag.t)
       (rets : SAInterpreter.result_t list) : unit Gillian_result.t =
-    if rets = [] && !Config.Verification.total then
+    let execution = Total_cases.execution_result check in
+    if rets = [] && Result.is_error execution then execution
+    else if rets = [] && !Config.Verification.total then
       Gillian_result.operation_error
         "Incomplete totality proof: no completed procedure outcomes"
     else if rets = [] then (
@@ -916,14 +918,16 @@ struct
             let res = Total_cases.analyse check (fun () ->
                 analyse_proc_result ?check test flag ret) in
             Gillian_result.merge acc res)
-          (Ok ()) rets
+          execution rets
       in
       print_success_or_failure (Result.is_ok result);
       result
 
   let analyse_lemma_results check (test : t) (rets : SPState.t list) :
       unit Gillian_result.t =
-    if rets = [] && !Config.Verification.total then
+    let execution = Total_cases.execution_result check in
+    if rets = [] && Result.is_error execution then execution
+    else if rets = [] && !Config.Verification.total then
       Gillian_result.operation_error
         "Incomplete total proof: lemma produced no outcomes"
     else if rets = [] then (
@@ -939,7 +943,7 @@ struct
                 | Ok () -> Ok ()
                 | Error e -> Error (Gillian_result.Error.AnalysisFailures [e])) in
             Gillian_result.merge acc result)
-          (Ok ()) rets
+          execution rets
       in
       print_success_or_failure (Result.is_ok result);
       result
@@ -1083,8 +1087,13 @@ struct
                      let msg = Fmt.str "%a" SPState.pp_err e in
                      Gillian_result.Error.make_analysis_failure msg
                 in
+                let execution = Total_cases.execution_result check in
+                List.iter (fun diagnostic ->
+                    Total_cases.record check (Failed { diagnostic; model = None }))
+                  errors;
                 print_success_or_failure false;
-                Error (Gillian_result.Error.AnalysisFailures errors)))
+                Gillian_result.merge execution
+                  (Error (Gillian_result.Error.AnalysisFailures errors))))
 
   let pred_extracting_visitor =
     object
@@ -1275,7 +1284,17 @@ struct
           then Some pnames_to_verify
           else None
         in
-        let prog' = MP.init_prog ~preds_tbl:preds ?selected_total_procs prog in
+        let unavailable =
+          let without_tests names tests =
+            List.fold_left (fun names test -> SS.remove test.name names) names tests
+          in
+          Option.map (fun _ ->
+              (without_tests pnames_to_verify tests,
+               without_tests lnames_to_verify tests')) cases
+        in
+        let prog' =
+          MP.init_prog ~preds_tbl:preds ?selected_total_procs ?unavailable prog
+        in
         (* STEP 5: Determine static dependencies and add to call graph *)
         List.iter (fun test -> record_proc_dependencies test.name prog') tests;
         List.iter (fun test -> record_lemma_dependencies test.name prog') tests';
@@ -1385,6 +1404,7 @@ struct
       in
       let run_test prog kind test =
         let check = Total_cases.find cases kind test.name test.id in
+        let prog = { prog with MP.current_check = check } in
         Total_cases.run check @@ fun () ->
         if SS.mem test.name !Config.Verification.closed_initializers then
           Config.Verification.with_closed_initializer @@ fun () ->
@@ -1416,9 +1436,9 @@ struct
                 (Ok ()) group
             in
             let res =
-              match cases, res with
-              | Some inventory, Ok () -> Total_cases.coverage inventory kind name
-              | _ -> res
+              match cases with
+              | Some inventory -> Total_cases.finish_group inventory kind name res
+              | None -> res
             in
             let prog =
               match group with

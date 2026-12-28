@@ -1469,7 +1469,9 @@ module Make (State : SState.S) :
                            ProofDependencies.nonnegative rank;
                            ProofDependencies.decreases rank ctx.entry_rank;
                          ]
-                  then Res_list.return ()
+                  then (
+                    Total_cases.use_induction prog.current_check;
+                    Res_list.return ())
                   else
                     Res_list.error_with
                       (StateErr.EOther

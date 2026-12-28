@@ -36,6 +36,7 @@ type 'annot prog = {
   specs : (string, spec) Hashtbl.t;
   lemmas : (string, lemma) Hashtbl.t;
   coverage : (string * int, int) Hashtbl.t;
+  current_check : Total_cases.check option;
   proved_lemmas : Containers.SS.t;
   lemma_induction : ProofDependencies.induction option;
   totality : Totality.context option;
@@ -83,6 +84,7 @@ val init :
 val init_prog :
   ?preds_tbl:(string, pred) Hashtbl.t ->
   ?selected_total_procs:SS.t ->
+  ?unavailable:(SS.t * SS.t) ->
   ('a, int) Prog.t ->
   'a prog
 

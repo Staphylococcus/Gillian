@@ -23,6 +23,7 @@ type outcome =
   | Incomplete of Gillian_result.Error.t
 
 type check = private {
+  mutable uses_induction : bool;
   mutable outcomes : outcome list;
   mutable result : unit Gillian_result.t option;
 }
@@ -49,8 +50,10 @@ val slots : t -> slot list
 val verdict : slot -> verdict
 
 (** Check every original before making a procedure or lemma callable. *)
-val coverage : t -> kind -> string -> unit Gillian_result.t
+val finish_group :
+  t -> kind -> string -> unit Gillian_result.t -> unit Gillian_result.t
 
+val use_induction : check option -> unit
 val select : ('a, int) Prog.t -> SS.t * SS.t
 
 (** The following functions connect internal preprocessing and test indices to
@@ -73,6 +76,12 @@ val infeasible : t -> kind -> string -> int -> string -> unit
 val prepare : t option -> kind -> string -> int -> int -> unit
 val find : t option -> kind -> string -> int * int -> check option
 val record : check option -> outcome -> unit
+
+(** Stop one execution path on a local error. Merge [execution_result] with the
+    analysis of all surviving paths. *)
+val branch : check option -> (unit -> 'a list) -> 'a list
+
+val execution_result : check option -> unit Gillian_result.t
 
 (** Analyse a single final state within [run]. *)
 val analyse :

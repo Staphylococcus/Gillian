@@ -228,7 +228,13 @@ lemma claim(n)
    {
      identity = { kind = Lemma; name = "claim"; index = 1 };
      checks =
-       [ { result = Some (Error (AnalysisFailures [ diagnostic ])); outcomes } ];
+       [
+         {
+           result = Some (Error (AnalysisFailures [ diagnostic ]));
+           outcomes;
+           _;
+         };
+       ];
      _;
    };
   ] -> (
@@ -347,7 +353,7 @@ proc answer() { ret := 0i; return };
   match (slots, result) with
   | ( [
         {
-          checks = [ { result = None; outcomes = [] } ];
+          checks = [ { result = None; outcomes = []; _ } ];
           preparation_errors = [];
           _;
         };
@@ -744,10 +750,199 @@ let exhaustion () =
               ~prefix:"Unsupported totality proof: exploration budget" why -> ()
   | _ -> Alcotest.fail "exploration exhaustion must leave an inconclusive case"
 
+let recursive_cases reverse () =
+  with_total [ "answer" ] @@ fun () ->
+  let first = if reverse then 1 else 0 in
+  let slots, result =
+    run
+      (program
+         (Fmt.str
+            {|
+spec answer(n)
+[[ (n == #n) * types(#n : Int) * (#n == %di) ]] [[ (ret == 1i) ]] variant(n) normal;
+[[ (n == #n) * types(#n : Int) * (#n == %di) ]] [[ (ret == 1i) ]] variant(n) normal;
+[[ (n == #n) * types(#n : Int) * (#n == 2i) ]] [[ (ret == 2i) ]] variant(n) normal
+proc answer(n) {
+  goto [n == 2i] direct other;
+direct: ret := 2i; return;
+other: goto [n i> 0i] step base;
+step: ret := "answer"(0i); return;
+base: ret := 0i; return
+};
+|}
+            first (1 - first)))
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Unproved _; Unknown _; Proved ], Error _ when not reverse -> ()
+  | [ Unknown _; Unproved _; Proved ], Error _ when reverse -> ()
+  | _ ->
+      Alcotest.fail
+        "only the step that used the failed induction hypothesis must lose \
+         proof"
+
+let mixed_execution reverse assertion () =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         (Fmt.str
+            {|
+spec answer(n, x, y)
+[[ (n == #n) * types(#n : Int) * (x == #x) * types(#x : Num) * (is_int(#x)) * (0.0 <= #x) * (y == #y) * types(#y : Int) ]]
+[[ (ret i< 10i) ]] normal
+proc answer(n, x, y) {
+  goto [n i> 0i] %s;
+left: %s ret := y; return;
+right: unused := s-nth("abc", x); ret := 0i; return
+};
+|}
+            (if reverse then "right left" else "left right")
+            (if assertion then "assert (false);" else "")))
+  in
+  match (slots, result) with
+  | [ ({ checks = [ { outcomes; _ } ]; _ } as slot) ], Error (OperationError _)
+    -> (
+      let open Cases in
+      Alcotest.(check bool)
+        "unresolved execution path" true
+        (List.exists
+           (function
+             | Incomplete _ -> true
+             | _ -> false)
+           outcomes);
+      match verdict slot with
+      | Unproved { diagnostic; model } ->
+          if assertion then
+            Alcotest.(check bool)
+              "assertion diagnostic" true
+              (String.starts_with ~prefix:"Pure assertion failed" diagnostic.msg)
+          else (
+            Alcotest.(check string)
+              "postcondition diagnostic" "Couldn't satisfy postcondition"
+              diagnostic.msg;
+            Alcotest.(check bool)
+              "postcondition model" true (Option.is_some model))
+      | _ ->
+          Alcotest.fail "an unsupported execution path hid the failed sibling")
+  | _ -> Alcotest.fail "missing mixed execution result"
+
+let empty_plans () =
+  with_total ~lemmas:[ "impossible" ] [ "absurd"; "independent" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         {|
+lemma impossible()
+[[ (#x i< 10i) * (#x i> 12i) * types(#x : Int) ]] [[ emp ]] [* *]
+spec absurd()
+[[ (#x i< 10i) * (#x i> 12i) * types(#x : Int) ]] [[ (ret == 0i) ]] normal
+proc absurd() { ret := 1i; return };
+spec independent()
+[[ emp ]] [[ (ret == 0i) ]] normal
+proc independent() { ret := 0i; return };
+|})
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Vacuously_proved _; Proved; Vacuously_proved _ ], Error (OperationError _)
+    -> ()
+  | _, Error e ->
+      Alcotest.failf "unusable plan blocked independent work: %a"
+        Gillian_result.Error.pp e
+  | _ -> Alcotest.fail "unexpected empty summary success"
+
+let recursive_lemma () =
+  with_total ~lemmas:[ "claim" ] [ "answer" ] @@ fun () ->
+  let source n =
+    program
+      (answer
+      ^ Fmt.str
+          {|
+lemma claim(n) variant(#n)
+[[ types(#n : Int) * (#n == %di) ]]
+[[ (#n == #n) ]]
+[* if (#n i> 0i) then { apply claim(0i) } else { assert (false) } *]
+|}
+          n)
+  in
+  let prog = source 0 in
+  let base = Prog.get_lemma_exn prog "claim" in
+  let step = Prog.get_lemma_exn (source 1) "claim" in
+  Hashtbl.replace prog.lemmas "claim"
+    { base with lemma_specs = base.lemma_specs @ step.lemma_specs };
+  let slots, result = run prog in
+  match (List.map Cases.verdict slots, result) with
+  | [ Proved; Unproved _; Unknown _ ], Error (AnalysisFailures _) -> (
+      match (List.nth slots 2).checks with
+      | [ { uses_induction = true; result = Some (Ok ()); _ } ] -> ()
+      | _ -> Alcotest.fail "expected a locally successful inductive step")
+  | _, Error e ->
+      Alcotest.failf "recursive lemma escaped failed induction: %a"
+        Gillian_result.Error.pp e
+  | _ -> Alcotest.fail "false base case succeeded"
+
+let mixed_lemma () =
+  with_total ~lemmas:[ "claim" ] [ "answer" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         (answer
+        ^ {|
+lemma other(n)
+[[ types(#n : Int) ]] [[ (#n == #n) ]] [* *]
+lemma claim(n)
+[[ types(#n : Int) ]]
+[[ (#n i> 0i) ]]
+[* if (#n i> 0i) then { apply other(#n) } else { assert (#n i<= 0i) } *]
+|}
+         ))
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Proved; Unproved _ ], Error (OperationError _) -> ()
+  | _, Error e ->
+      Alcotest.failf "lost sibling in logical branch: %a"
+        Gillian_result.Error.pp e
+  | _ -> Alcotest.fail "partial lemma succeeded"
+
+let incomplete_execution () =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         {|
+spec answer(n, x)
+[[ (n == #n) * types(#n : Int) * (x == #x) * types(#x : Num) * (is_int(#x)) * (0.0 <= #x) ]]
+[[ (ret == 0i) ]] normal
+proc answer(n,x) {
+  goto [n i> 0i] left right;
+left: ret := 0i; return;
+right: unused := s-nth("abc", x); ret := 0i; return
+};
+|})
+  in
+  match (slots, result) with
+  | ( [
+        ({ checks = [ { outcomes = [ Passed; Incomplete _ ]; _ } ]; _ } as slot);
+      ],
+      Error (OperationError _) ) -> (
+      match Cases.verdict slot with
+      | Unknown _ -> ()
+      | _ -> Alcotest.fail "partial proof")
+  | _ -> Alcotest.fail "lost a successful or inconclusive execution path"
+
 let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ("recursive lemma support", recursive_lemma);
+      ("logical sibling after unsupported command", mixed_lemma);
+      ("successful and unsupported paths", incomplete_execution);
+      ("induction depends on failed base", recursive_cases false);
+      ("reordered induction depends on failed base", recursive_cases true);
+      ("failed post alongside unsupported path", mixed_execution false false);
+      ("unsupported path alongside failed post", mixed_execution true false);
+      ("failed assertion alongside unsupported path", mixed_execution false true);
+      ("unsupported path alongside failed assertion", mixed_execution true true);
+      ("no plans for wholly vacuous summaries", empty_plans);
       ("missing requested procedure", missing false);
       ("missing requested lemma", missing true);
       ("procedure expansion", split);

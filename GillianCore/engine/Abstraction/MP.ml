@@ -58,6 +58,7 @@ type 'annot prog = {
   specs : (string, spec) Hashtbl.t;
   lemmas : (string, lemma) Hashtbl.t;
   coverage : (string * int, int) Hashtbl.t;
+  current_check : Total_cases.check option;
   proved_lemmas : SS.t;
   lemma_induction : ProofDependencies.induction option;
   totality : Totality.context option;
@@ -1003,7 +1004,8 @@ let init_preds (preds : (string, Pred.t) Hashtbl.t) :
     Ok u_preds
   with MPError e -> Error e
 
-let init_prog ?preds_tbl ?selected_total_procs (prog : ('a, int) Prog.t) : 'a prog =
+let init_prog ?preds_tbl ?selected_total_procs
+    ?(unavailable = (SS.empty, SS.empty)) (prog : ('a, int) Prog.t) : 'a prog =
   let res =
     let open Syntaxes.Result in
     let all_specs : Spec.t list =
@@ -1023,7 +1025,14 @@ let init_prog ?preds_tbl ?selected_total_procs (prog : ('a, int) Prog.t) : 'a pr
               | _ -> true)
             all_specs
     in
-    let lemmas : Lemma.t list = Prog.get_lemmas prog in
+    (* Keep declarations for resolution and the proved-summary guards, but
+       never try to plan a group that produced no executable tests. *)
+    let procs, lemmas = unavailable in
+    let planned_specs = List.filter
+      (fun (s : Spec.t) -> not (SS.mem s.spec_name procs)) planned_specs in
+    let lemmas = List.filter
+      (fun (l : Lemma.t) -> not (SS.mem l.lemma_name lemmas))
+      (Prog.get_lemmas prog) in
     let* preds =
       match preds_tbl with
       | Some preds_tbl -> Ok preds_tbl
@@ -1051,6 +1060,7 @@ let init_prog ?preds_tbl ?selected_total_procs (prog : ('a, int) Prog.t) : 'a pr
       preds;
       lemmas;
       coverage;
+      current_check = None;
       proved_lemmas = SS.empty;
       lemma_induction = None;
       totality = None;

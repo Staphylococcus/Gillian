@@ -23,6 +23,7 @@ type outcome =
   | Incomplete of Gillian_result.Error.t
 
 type check = {
+  mutable uses_induction : bool;
   mutable outcomes : outcome list;
   mutable result : unit Gillian_result.t option;
 }
@@ -178,6 +179,32 @@ let coverage (t : t) kind name =
   in
   check 0 false
 
+let use_induction check =
+  Option.iter (fun check -> check.uses_induction <- true) check
+
+(* A recursive call uses the group's summary as its induction hypothesis.
+   Until the whole group succeeds only direct proofs stand on their own. *)
+let finish_group (t : t) kind name result =
+  let result =
+    match result with
+    | Ok () -> coverage t kind name
+    | Error _ -> result
+  in
+  (if Result.is_error result then
+     let reason =
+       Gillian_result.Error.OperationError
+         (name ^ " induction hypothesis lacks a complete proof")
+     in
+     Array.iter
+       (fun slot ->
+         List.iter
+           (fun check ->
+             if check.uses_induction && check.result = Some (Ok ()) then
+               check.outcomes <- Incomplete reason :: check.outcomes)
+           slot.checks)
+       (Hashtbl.find t (kind, name)).original);
+  result
+
 (* Assign ownership as the expander emits each group, including zero outputs.
    Never match on assertion contents or on the order tests later execute. *)
 let expand (cases : t option) kind name f inputs =
@@ -222,7 +249,9 @@ let prepare cases kind name index count =
       if count > 0 then parent.slot.pending <- parent.slot.pending - 1;
       parent.generated <-
         Array.init count (fun _ ->
-            let check = { outcomes = []; result = None } in
+            let check =
+              { uses_induction = false; outcomes = []; result = None }
+            in
             parent.slot.checks <- check :: parent.slot.checks;
             check))
     cases
@@ -256,12 +285,12 @@ let preparation_exception ?part cases kind name index error =
       | _ -> ())
     cases
 
-(* A required query can fail for a single final state. Preserve its result
-   and continue examining siblings. Internal errors still interrupt the run. *)
-let analyse check f =
+(* Catch only a local proof error, before invoking the next continuation.
+   Internal errors and untracked execution still interrupt the run. *)
+let protect check ~on_error f =
   let incomplete error =
     record check (Incomplete error);
-    Error error
+    on_error error
   in
   match f () with
   | result -> result
@@ -276,7 +305,25 @@ let analyse check f =
       List.iter
         (fun diagnostic -> record check (Failed { diagnostic; model = None }))
         errors;
-      Error error
+      on_error error
+
+let analyse check f = protect check ~on_error:(fun e -> Error e) f
+let branch check f = protect check ~on_error:(fun _ -> []) f
+
+(* Before postcondition analysis the only recorded outcomes are errors
+   from stopped branches. Preserve those in the native result too. *)
+let execution_result = function
+  | None -> Ok ()
+  | Some check ->
+      List.fold_left
+        (fun acc -> function
+          | Incomplete error -> Gillian_result.merge (Error error) acc
+          | Failed f ->
+              Gillian_result.merge
+                (Error (Gillian_result.Error.AnalysisFailures [ f.diagnostic ]))
+                acc
+          | Passed | Vanished -> acc)
+        (Ok ()) check.outcomes
 
 let run check f =
   Option.iter
@@ -304,7 +351,7 @@ let run check f =
               || not
                    (List.exists
                       (function
-                        | Incomplete e -> e == error
+                        | Incomplete e -> e = error
                         | _ -> false)
                       check.outcomes)
             then check.outcomes <- Incomplete error :: check.outcomes

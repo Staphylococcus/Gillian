@@ -54,6 +54,12 @@ procedure or lemma with no completed outcomes, an unresolved required solver
 query, or exhausted exploration. Checked pruning can leave a valid proof
 when another feasible alternative succeeds.
 
+If a procedure or lemma uses its own specification as an induction hypothesis,
+the verifier requires the whole group to succeed. Otherwise, a case that
+relied on induction receives `Unknown` even if its local checks passed.
+Direct proofs and definitive failures keep their verdicts.
+
+The verifier skips matching plans for declarations with no executable checks.
 Only feasible cases contribute to callable summaries. The verifier checks
 every original case before admitting a summary and retains the surviving
 precondition guards. An entirely vacuous group supplies no callable summary
