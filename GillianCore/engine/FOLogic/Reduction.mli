@@ -2,9 +2,8 @@
     expression [e] being malformed with explanation [msg] *)
 exception ReductionException of Gil_syntax.Expr.t * string
 
-(** Internal diagnostic observer, enabled only by the startup environment flag.
-    Snapshots are independent copies; reset clears counters only, retaining the
-    sticky incomplete flag and the process-wide reporting budget. *)
+(** The diagnostic observer returns independent snapshots. Reset clears counters
+    but preserves the observer's incomplete flag and reporting budget. *)
 type preparation_profile_counter = {
   started : int; completed : int; hits : int; size_min : int; size_max : int;
   samples : int; cpu_sum : float; cpu_max : float; cpu_zero : int;
@@ -21,10 +20,18 @@ type preparation_profile_snapshot = {
   incomplete : bool;
 }
 
+(** Process startup mode. The verifier uses this to stop after preparation. *)
 val preparation_profile_enabled : bool
 val preparation_profile_reset : unit -> unit
 val preparation_profile_snapshot : unit -> preparation_profile_snapshot
 val preparation_profile_dump : ?final:bool -> unit -> unit
+
+module For_tests : sig
+  (** Run a synchronous test with fresh counters and reporting budget.
+      Restore the previous observer on return or exception. This leaves
+      the verifier's startup mode unchanged. *)
+  val with_preparation_profile : (unit -> 'a) -> 'a
+end
 
 (** [resolve_to_location pfs e] attempts to resolve the expression denoted by
     [e] to a location given the pure formulae [pfs]. If successful, it returns

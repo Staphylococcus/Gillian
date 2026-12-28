@@ -1629,7 +1629,7 @@ let live_guard_membership () =
      "fallback true Or still skips the partial right operand",
        Expr.BinOp (Expr.true_,Or,partial),Expr.true_]
 
-let preparation_lookup_profile () =
+let check_preparation_lookups () =
   let open BinOp in
   let module R = Gillian.Logic.Reduction in
   let module G = Gillian.Symbolic.Type_env in
@@ -1648,7 +1648,7 @@ let preparation_lookup_profile () =
     c.cpu_sum >= 0. && c.cpu_max >= 0. && c.cpu_max <= c.cpu_sum
     && c.cpu_zero <= c.samples && Float.is_finite c.cpu_sum in
   let vector sites = List.init 8 (fun i -> if List.mem i sites then 1 else 0) in
-  check "profile startup environment enables the selected observer process" R.preparation_profile_enabled;
+  check "lookup observer active inside the test" (R.preparation_profile_snapshot ()).enabled;
   R.preparation_profile_reset ();
   check "profile reset starts with empty operation counters" (all_zero (R.preparation_profile_snapshot ()));
   let gamma = G.init () in
@@ -1823,10 +1823,35 @@ let preparation_lookup_profile () =
   R.preparation_profile_reset ();
   R.preparation_profile_dump ~final:true ();
   let reset = R.preparation_profile_snapshot () in
-  check "profile counter reset cannot renew the process reporting budget"
+  check "profile counter reset cannot renew the observer's reporting budget"
     (all_zero reset && reset.final_report_requested
      && reset.report_payload_bytes = final.report_payload_bytes
      && reset.periodic_reports = final.periodic_reports)
+
+let preparation_lookup_profile () =
+  let module R = Gillian.Logic.Reduction in
+  let check label actual = Alcotest.(check bool) label true actual in
+  let before = R.preparation_profile_snapshot () in
+  R.For_tests.with_preparation_profile (fun () ->
+      check "observer leaves the verifier startup mode alone"
+        (R.preparation_profile_enabled = before.enabled);
+      check_preparation_lookups ();
+      ignore (R.reduce_lexpr (Expr.BinOp (Expr.false_, And, Expr.LVar "#outer")));
+      let outer = R.preparation_profile_snapshot () in
+      check "outer observer has a live counter" (outer.copies.(0).started = 1);
+      Alcotest.check_raises "observer propagates exceptions" Exit (fun () ->
+          R.For_tests.with_preparation_profile (fun () ->
+              let fresh = R.preparation_profile_snapshot () in
+              check "nested observer starts with a fresh reporting budget"
+                (fresh.enabled && fresh.copies.(0).started = 0 && fresh.counter_resets = 0
+                 && fresh.periodic_reports = 0 && fresh.report_payload_bytes = 0
+                 && not fresh.final_report_requested && not fresh.incomplete);
+              R.preparation_profile_reset ();
+              raise Exit));
+      check "exception restores the enclosing observer"
+        (R.preparation_profile_snapshot () = outer));
+  check "normal return restores the original observer"
+    (R.preparation_profile_snapshot () = before)
 
 let sanitizer_membership_all () =
   let module Reduction = Gillian.Logic.Reduction in

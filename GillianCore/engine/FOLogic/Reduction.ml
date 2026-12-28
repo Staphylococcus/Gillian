@@ -38,77 +38,101 @@ let preparation_profile_cell () =
 
 (* Backends: scan, closed-index. Sites: And not-left/not-right/left/right,
    Or left/right/not-left/not-right. Copies: input, quantifier, quantifier-input. *)
-let preparation_profile_membership =
-  Array.init 2 (fun _ -> Array.init 8 (fun _ -> preparation_profile_cell ()))
-let preparation_profile_copies = Array.init 3 (fun _ -> preparation_profile_cell ())
-let preparation_profile_resets = ref 0
-let preparation_profile_reports = ref 0
-let preparation_profile_final = ref false
-let preparation_profile_bytes = ref 0
-let preparation_profile_last_report = ref None
-let preparation_profile_incomplete = ref false
+type preparation_profile = {
+  active : bool;
+  lookups : preparation_profile_cell array array;
+  copy_counts : preparation_profile_cell array;
+  mutable resets : int;
+  mutable reports : int;
+  mutable final_requested : bool;
+  mutable bytes : int;
+  mutable last_report : float option;
+  mutable incomplete : bool;
+}
 
-let preparation_profile_increment value =
-  if value = max_int then (preparation_profile_incomplete := true; value)
+let make_preparation_profile ~active =
+  let cells n = Array.init n (fun _ -> preparation_profile_cell ()) in
+  { active; lookups = Array.init 2 (fun _ -> cells 8); copy_counts = cells 3;
+    resets = 0; reports = 0; final_requested = false; bytes = 0;
+    last_report = None; incomplete = false }
+
+let current_profile =
+  ref (make_preparation_profile ~active:preparation_profile_enabled)
+
+module For_tests = struct
+  let with_preparation_profile f =
+    let saved = !current_profile in
+    Fun.protect ~finally:(fun () -> current_profile := saved) (fun () ->
+        current_profile := make_preparation_profile ~active:true;
+        f ())
+end
+
+let preparation_profile_increment profile value =
+  if value = max_int then (profile.incomplete <- true; value)
   else value + 1
 
 let preparation_profile_reset () =
+  let profile = !current_profile in
   let clear cell =
     cell.calls <- 0; cell.returns <- 0; cell.successes <- 0;
     cell.smallest <- max_int; cell.largest <- 0; cell.timed <- 0;
     cell.cpu <- 0.; cell.maximum_cpu <- 0.; cell.zeros <- 0 in
-  Array.iter (Array.iter clear) preparation_profile_membership;
-  Array.iter clear preparation_profile_copies;
-  preparation_profile_resets := preparation_profile_increment !preparation_profile_resets
+  Array.iter (Array.iter clear) profile.lookups;
+  Array.iter clear profile.copy_counts;
+  profile.resets <- preparation_profile_increment profile profile.resets
 
 let preparation_profile_snapshot () =
+  let profile = !current_profile in
   let copy cell : preparation_profile_counter =
     { started = cell.calls; completed = cell.returns; hits = cell.successes;
       size_min = (if cell.calls = 0 then 0 else cell.smallest);
       size_max = cell.largest; samples = cell.timed; cpu_sum = cell.cpu;
       cpu_max = cell.maximum_cpu; cpu_zero = cell.zeros } in
-  { enabled = preparation_profile_enabled;
-    membership = Array.map (Array.map copy) preparation_profile_membership;
-    copies = Array.map copy preparation_profile_copies;
-    counter_resets = !preparation_profile_resets;
-    periodic_reports = !preparation_profile_reports;
-    final_report_requested = !preparation_profile_final;
-    report_payload_bytes = !preparation_profile_bytes;
-    incomplete = !preparation_profile_incomplete }
+  { enabled = profile.active;
+    membership = Array.map (Array.map copy) profile.lookups;
+    copies = Array.map copy profile.copy_counts;
+    counter_resets = profile.resets;
+    periodic_reports = profile.reports;
+    final_report_requested = profile.final_requested;
+    report_payload_bytes = profile.bytes;
+    incomplete = profile.incomplete }
 
-let preparation_profile_observe cell size f =
-  cell.calls <- preparation_profile_increment cell.calls;
+let preparation_profile_observe profile cell size f =
+  let increment = preparation_profile_increment profile in
+  cell.calls <- increment cell.calls;
   cell.smallest <- min cell.smallest size; cell.largest <- max cell.largest size;
   let sampled = cell.calls = 1 || cell.calls mod 256 = 0 in
   let cpu = if sampled then Sys.time () else 0. in
   let result = f () in
-  cell.returns <- preparation_profile_increment cell.returns;
+  cell.returns <- increment cell.returns;
   if sampled then (
     let elapsed = Sys.time () -. cpu in
     if elapsed < 0. || not (Float.is_finite elapsed) then
-      preparation_profile_incomplete := true
+      profile.incomplete <- true
     else (
-      cell.timed <- preparation_profile_increment cell.timed;
+      cell.timed <- increment cell.timed;
       cell.cpu <- cell.cpu +. elapsed;
       cell.maximum_cpu <- max cell.maximum_cpu elapsed;
-      if elapsed = 0. then cell.zeros <- preparation_profile_increment cell.zeros));
+      if elapsed = 0. then cell.zeros <- increment cell.zeros));
   result
 
 let preparation_profile_copy category gamma =
-  if not preparation_profile_enabled then Type_env.copy gamma
-  else preparation_profile_observe preparation_profile_copies.(category)
+  let profile = !current_profile in
+  if not profile.active then Type_env.copy gamma
+  else preparation_profile_observe profile profile.copy_counts.(category)
       (Hashtbl.length (Type_env.as_hashtbl gamma)) (fun () -> Type_env.copy gamma)
 
 let preparation_profile_dump ?(final = false) () =
-  if preparation_profile_enabled then (
+  let profile = !current_profile in
+  if profile.active then (
     let now = Unix.gettimeofday () in
-    if (final && not !preparation_profile_final)
-       || ((not final) && !preparation_profile_reports < 40
-           && match !preparation_profile_last_report with
+    if (final && not profile.final_requested)
+       || ((not final) && profile.reports < 40
+           && match profile.last_report with
               | None -> true | Some last -> now -. last >= 5.) then (
-      if final then preparation_profile_final := true
-      else preparation_profile_reports := !preparation_profile_reports + 1;
-      preparation_profile_last_report := Some now;
+      if final then profile.final_requested <- true
+      else profile.reports <- profile.reports + 1;
+      profile.last_report <- Some now;
       let snapshot = preparation_profile_snapshot () in
       let row (c : preparation_profile_counter) = `Assoc
         ["started",`Int c.started; "completed",`Int c.completed; "hits",`Int c.hits;
@@ -126,15 +150,15 @@ let preparation_profile_dump ?(final = false) () =
       let prefix = "PREPARATION_LOOKUP_PROFILE " in
       let bytes payload = String.length prefix + String.length payload + 1 in
       let payload =
-        if bytes payload <= 8192 && !preparation_profile_bytes + bytes payload <= 524288
+        if bytes payload <= 8192 && profile.bytes + bytes payload <= 524288
         then payload
         else (
-          preparation_profile_incomplete := true;
+          profile.incomplete <- true;
           "{\"incomplete\":true,\"reason\":\"report_bound\"}") in
-      if !preparation_profile_bytes + bytes payload <= 524288 then (
-        preparation_profile_bytes := !preparation_profile_bytes + bytes payload;
+      if profile.bytes + bytes payload <= 524288 then (
+        profile.bytes <- profile.bytes + bytes payload;
         L.normal (fun m -> m "%s%s" prefix payload))
-      else preparation_profile_incomplete := true))
+      else profile.incomplete <- true))
 
 let _256 = Z.of_int 256
 let _65535 = Z.of_int 65535
@@ -1512,12 +1536,13 @@ let rec reduce_lexpr_loop
     | Some mem -> 1, mem
     | None -> 0, PFS.mem pfs in
   let mem site expression =
-    if not preparation_profile_enabled then original_mem expression
+    let profile = !current_profile in
+    if not profile.active then original_mem expression
     else
-      let cell = preparation_profile_membership.(backend).(site) in
-      let result = preparation_profile_observe cell (PFS.length pfs)
+      let cell = profile.lookups.(backend).(site) in
+      let result = preparation_profile_observe profile cell (PFS.length pfs)
           (fun () -> original_mem expression) in
-      if result then cell.successes <- preparation_profile_increment cell.successes;
+      if result then cell.successes <- preparation_profile_increment profile cell.successes;
       result in
   (* Resolve fixed runtime constants before any syntactic identity can erase
      them. Share their values with concrete evaluation; never sample dynamic
