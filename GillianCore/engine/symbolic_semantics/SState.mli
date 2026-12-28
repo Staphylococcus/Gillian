@@ -26,6 +26,7 @@ module type S = sig
   val clear_resource : t -> t
   val get_typ_env : t -> Type_env.t
   val get_pfs : t -> PFS.t
+  val assert_with_model : t -> Expr.t list -> bool * Smt.model option
   val sure_is_nonempty : t -> bool
   val consume_core_pred : string -> t -> vt list -> action_ret
   val produce_core_pred : string -> t -> vt list -> t list

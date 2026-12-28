@@ -10,21 +10,23 @@ let max_record = 1024 * 1024
 let max_carriers = 4096
 let terminal_reserve = 4096
 
-(* Keep this policy identical to the former Verifier selector. *)
-let select_procs_and_lemmas ~procs_to_verify ~lemmas_to_verify =
+(* Inventory requested names before excluding any from execution. *)
+let requested_names ~procs_to_verify ~lemmas_to_verify =
   let module C = Config.Verification in
-  let ps, ls =
-    match !C.things_to_verify with
-    | All -> (procs_to_verify, lemmas_to_verify)
-    | ProcsOnly -> (procs_to_verify, SS.empty)
-    | LemmasOnly -> (SS.empty, lemmas_to_verify)
-    | Specific ->
-        ( SS.inter procs_to_verify (SS.of_list !C.procs_to_verify),
-          SS.inter lemmas_to_verify (SS.of_list !C.lemmas_to_verify) )
-  in
-  let ps = SS.diff ps !C.things_to_exclude in
-  let ls = SS.diff ls !C.things_to_exclude in
-  (ps, ls)
+  match !C.things_to_verify with
+  | All -> (procs_to_verify, lemmas_to_verify)
+  | ProcsOnly -> (procs_to_verify, SS.empty)
+  | LemmasOnly -> (SS.empty, lemmas_to_verify)
+  | Specific ->
+      ( SS.inter procs_to_verify (SS.of_list !C.procs_to_verify),
+        SS.inter lemmas_to_verify (SS.of_list !C.lemmas_to_verify) )
+
+let exclude_names (ps, ls) =
+  let excluded = !Config.Verification.things_to_exclude in
+  (SS.diff ps excluded, SS.diff ls excluded)
+
+let select_procs_and_lemmas ~procs_to_verify ~lemmas_to_verify =
+  exclude_names (requested_names ~procs_to_verify ~lemmas_to_verify)
 
 type source = {
   kind : string; name : string; groups : bool array;

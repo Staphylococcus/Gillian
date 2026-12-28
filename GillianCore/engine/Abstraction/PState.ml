@@ -48,7 +48,7 @@ module type S = sig
   (** Set preds of given symbolic state *)
   val set_wands : t -> Wands.t -> t
 
-  val matches : t -> st -> MP.t -> Matcher.match_kind -> bool option
+  val matches : ?on_model:(Smt.model -> unit) -> t -> st -> MP.t -> Matcher.match_kind -> bool option
   val add_pred_defs : MP.preds_tbl_t -> t -> t
   val get_all_preds : ?keep:bool -> (abs_t -> bool) -> t -> abs_t list
   val set_pred : t -> abs_t -> unit
@@ -295,6 +295,9 @@ module Make (State : SState.S) :
 
   let assert_a (astate : t) (fs : Expr.t list) : bool =
     State.assert_a astate.state fs
+
+  let assert_with_model (astate : t) fs =
+    State.assert_with_model astate.state fs
 
   let equals (astate : t) (v1 : Expr.t) (v2 : Expr.t) : bool =
     State.equals astate.state v1 v2
@@ -1585,6 +1588,7 @@ module Make (State : SState.S) :
             truncated (Buffer.contents buffer)))
 
   let matches
+      ?on_model
       (astate : t)
       (subst : st)
       (mp : MP.t)
@@ -1592,7 +1596,7 @@ module Make (State : SState.S) :
     if !Config.under_approximation then
       failwith
         "WE CAN'T CHECK IF SOMETHING FULLY MATCHES IN UNDER-APPROXIMATION MODE";
-    let matching_results = SMatcher.match_ astate subst mp match_type in
+    let matching_results = SMatcher.match_ ?on_model astate subst mp match_type in
     match matching_results with
     | [] ->
         let () =

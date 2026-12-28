@@ -7,6 +7,7 @@ let test_suites : unit Alcotest.test list =
     ("List indices", List_indices.tests);
     ("Boolean integer", Boolean_integer.tests);
     ("Closed entry", Closed_entry.tests);
+    ("Total cases", Total_case_tests.tests);
     ("Strings", Strings.tests);
     ("UTF-16 bridge", Utf16_bridge.tests);
     ("UTF-16 values", Utf16_values.tests);

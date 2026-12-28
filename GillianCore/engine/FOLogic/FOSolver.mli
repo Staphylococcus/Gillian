@@ -65,6 +65,7 @@ val successor_bound_core :
   Expr.Set.t -> (string, Type.t) Hashtbl.t -> Expr.t -> Expr.Set.t option
 
 val check_entailment :
+  ?on_model:(Smt.model -> unit) ->
   ?matching:bool ->
   Utils.Containers.SS.t ->
   PFS.t ->

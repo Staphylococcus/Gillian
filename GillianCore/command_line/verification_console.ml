@@ -210,7 +210,10 @@ module Make
             (Prog.pp_indexed ?pp_annot:None)
             prog)
     in
-    let prog = LogicPreprocessing.preprocess prog (not no_unfold) in
+    let cases =
+      if !Config.Verification.total then Some (Total_cases.create prog) else None
+    in
+    let prog = LogicPreprocessing.preprocess ?cases prog (not no_unfold) in
     let () =
       L.verbose (fun m ->
           m "@\nProgram after logic preprocessing:@\n%a@\n"
@@ -220,7 +223,7 @@ module Make
     let () = Linked_program_capture.capture capture ~phase:"post-logic"
       ~annot_to_json:PC.Annot.to_yojson ~annot_of_json:PC.Annot.of_yojson prog in
     Prog_env.using_prog prog @@ fun () ->
-    Verification.verify_prog ~init_data prog incremental source_files_opt
+    Verification.verify_prog ?cases ~init_data prog incremental source_files_opt
 
   let verify_once
       files

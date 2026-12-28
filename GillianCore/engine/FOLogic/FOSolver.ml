@@ -1186,6 +1186,7 @@ let reduce_original_nonnegative_cast_goals
       right_fs
 
 let check_entailment_simplified
+    ?on_model
     ?(matching = false)
     (existentials : SS.t)
     (left_fs : PFS.t)
@@ -1871,6 +1872,7 @@ let check_entailment_simplified
         then None
         else Smt.check_sat formulae (Type_env.as_hashtbl gamma)
       in
+      Option.iter (fun save -> Option.iter save model) on_model;
       let ret = Option.is_none model in
       L.(verbose (fun m -> m "Entailment returned %b" ret));
       let () =
@@ -1882,7 +1884,7 @@ let check_entailment_simplified
          (Unix.gettimeofday () -. t); *)
       ret
 
-let check_entailment ?(matching = false) existentials left_fs right_fs gamma =
+let check_entailment ?on_model ?(matching = false) existentials left_fs right_fs gamma =
   Smt.with_native_smt_context
     (fun () ->
       `Assoc
@@ -1897,7 +1899,7 @@ let check_entailment ?(matching = false) existentials left_fs right_fs gamma =
          right_fs gamma
     then true
     else
-    try check_entailment_simplified ~matching existentials left_fs right_fs gamma
+    try check_entailment_simplified ?on_model ~matching existentials left_fs right_fs gamma
     with
     | Reduction.ReductionException (_, message)
       when !Config.Verification.total
@@ -1915,7 +1917,9 @@ let check_entailment ?(matching = false) existentials left_fs right_fs gamma =
           Expr.Set.of_list
             (Expr.negate (Expr.conjunct right_fs) :: PFS.to_list left_fs)
         in
-        Option.is_none (Smt.check_sat counterquery (Type_env.as_hashtbl gamma))
+        let model = Smt.check_sat counterquery (Type_env.as_hashtbl gamma) in
+        Option.iter (fun save -> Option.iter save model) on_model;
+        Option.is_none model
     )
 
 let is_equal ?matching ~pfs ~gamma e1 e2 =
