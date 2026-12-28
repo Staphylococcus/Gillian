@@ -589,17 +589,8 @@ struct
       spec.spec_sspecs;
     if not spec.spec_to_verify then ([], spec)
     else
-      let () =
-        List.iter
-          (fun (sspec : Spec.st) ->
-            if sspec.ss_posts = [] then
-              raise
-                (Gillian_result.Exc.analysis_failure ~is_preprocessing:true
-                   ~in_target:spec.spec_name ?loc:spec.spec_location
-                   ("Specification without post-condition for function "
-                  ^ spec.spec_name)))
-          spec.spec_sspecs
-      in
+      (* Direct verifier callers can bypass logic preprocessing. *)
+      let () = LogicPreprocessing.validate_source_posts spec in
       L.verbose (fun m ->
           m
             ("-------------------------------------------------------------------------@\n"

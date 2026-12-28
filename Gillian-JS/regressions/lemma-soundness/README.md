@@ -6,7 +6,9 @@ Previously, postcondition normalization could remove every alternative and
 now consumes `false` in that case. A surviving `emp` alternative still succeeds.
 
 An empty source list (`[[ ]]`) means the procedure specification lacks a
-postcondition. The verifier reports that input error with or without unfolding.
+postcondition. The verifier checks every case of a procedure under verification
+before unfolding can discard infeasible preconditions. It reports the same
+input error even if a valid sibling survives or the user passes `--no-unfold`.
 If the source supplies alternatives and unfolding rules them all out, a
 returning procedure must fail its final postcondition check. An unreachable
 return still vanishes in partial verification.

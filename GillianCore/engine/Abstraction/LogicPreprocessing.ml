@@ -593,8 +593,7 @@ let unfold_spec
         (fun (post, _) -> Simplifications.admissible_assertion post)
         posts
     in
-    (* Preserve a missing source postcondition for testify_spec to diagnose.
-       Only a nonempty disjunction can lose its last alternative here. *)
+    (* Only a nonempty source disjunction can lose its last alternative. *)
     let posts =
       match (sspec.ss_posts, posts) with
       | _ :: _, [] -> [ ([ Asrt.Pure Expr.false_ ], spec.spec_location) ]
@@ -967,9 +966,21 @@ let add_closing_tokens preds =
       Hashtbl.replace preds pred_name close_token)
     guarded_predicates
 
+let validate_source_posts (spec : Spec.t) =
+  if spec.spec_to_verify
+     && List.exists (fun (s : Spec.st) -> s.ss_posts = []) spec.spec_sspecs
+  then
+    raise
+      (Gillian_result.Exc.analysis_failure ~is_preprocessing:true
+         ~in_target:spec.spec_name ?loc:spec.spec_location
+         ("Specification without post-condition for function " ^ spec.spec_name))
+
 let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
   Total_cases.with_input_names cases @@ fun () ->
   Preparation_provenance.with_preprocess prog @@ fun () ->
+  (* Unfolding can discard an entire case when its precondition is infeasible. *)
+  List.iter validate_source_posts
+    (Prog.get_specs ~prefer_procedure_specs:!Config.Verification.total prog);
   L.Phase.with_normal ~title:"Logic preprocessing" @@ fun () ->
   Prog_env.using_prog prog @@ fun () ->
   let procs = prog.procs in
