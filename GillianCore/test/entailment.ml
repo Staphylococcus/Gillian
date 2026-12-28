@@ -7526,20 +7526,20 @@ let symbolic_prefix_observe label before caller result expected gamma =
 let symbolic_prefix_new_rows before =
   nonblank_counter_rows () |> List.filter (fun row -> not (List.mem row before))
 
-(* Complete witness guesses may precede a sufficient core. They cannot
-   discharge an UNSAT goal, and the checked core must end the search. *)
-let check_final_core label before core =
-  match List.rev (symbolic_prefix_new_rows before) with
-  | [] -> Alcotest.fail (label ^ " missing native core")
-  | last :: earlier ->
-      Alcotest.(check string) (label ^ " core ends search") core last;
-      List.iter (fun row ->
-        Alcotest.(check bool) (label ^ " only unsuccessful witness guesses precede core")
-          true (List.mem (smt_result_field "caller" row)
-            ["optional-nonblank-counter"; "optional-nonblank-whitespace-counter";
-             "optional-nonempty-counter"]
-            && List.mem (smt_result_field "result" row) ["unsat"; "unknown"]
-            && smt_result_field "raw_unknown" row = "true")) earlier
+(* Consume only unsuccessful full-frame guesses. A later numeric subset
+   can try the same caller again, after the suffix checks. *)
+let after_witnesses label before =
+  let rec skip seen = function
+    | row :: rest when List.mem (smt_result_field "caller" row)
+          ["optional-nonblank-counter"; "optional-nonblank-whitespace-counter";
+           "optional-nonempty-counter"] ->
+        Alcotest.(check bool) (label ^ " only unsuccessful guesses precede core")
+          true (List.mem (smt_result_field "result" row) ["unsat"; "unknown"]
+            && smt_result_field "raw_unknown" row = "true");
+        skip (row :: seen) rest
+    | _ -> seen
+  in
+  skip before (symbolic_prefix_new_rows before)
 
 let symbolic_prefix_no_core label before =
   Alcotest.(check bool) (label ^ " no symbolic core accepts an ineligible goal") false
@@ -7560,7 +7560,8 @@ let symbolic_prefix_core_evidence label cons fs gamma failed length bridge =
   let caller = if cons then "optional-symbolic-prefix-cons"
     else "optional-symbolic-prefix-slice" in
   let row = symbolic_prefix_observe label before caller "unsat" expected gamma in
-  check_final_core label before row;
+  Alcotest.(check (list string)) (label ^ " prefix core ends search") [row]
+    (symbolic_prefix_new_rows (after_witnesses label before));
   Alcotest.(check string) (label ^ " unchanged optional native cap") "5000"
     (smt_result_field "timeout_ms" row);
   Alcotest.(check string) (label ^ " optional native policy") "true"
@@ -7861,11 +7862,32 @@ let check_suffix_slice label before selected frame gamma =
   | [_] -> ignore (observe caller "unsat" selected gamma)
   | first :: rest when smt_result_field "caller" first = caller ->
       ignore (observe caller "unknown" selected gamma);
-      let last = List.hd (List.rev rest) in
-      List.iter (fun row ->
-        if row <> last then
-          Alcotest.(check string) (label ^ " intermediate numeric probe")
-            "optional-numeric-subset" (smt_result_field "caller" row)) rest;
+      (* The numeric fragment of these fixtures contains just IsInt,
+         strict order and weak order. Its SAT result cannot decide the frame. *)
+      let numeric = Expr.Set.filter (function
+        | Expr.UnOp (IsInt, _) | BinOp (_, (FLessThan | FLessThanEqual), _) -> true
+        | _ -> false) frame in
+      let rec check_probes = function
+        | [last] -> Alcotest.(check string) (label ^ " complete fallback last")
+            "required-complete" (smt_result_field "caller" last)
+        | row :: tail ->
+            let kind = smt_result_field "caller" row in
+            let expected = match kind with
+              | "optional-numeric-subset" -> numeric
+              | "optional-nonempty-counter" ->
+                  let lower, upper = Expr.Set.elements numeric |> List.find_map (function
+                    | Expr.BinOp ((LVar _ as x), FLessThan, (LVar _ as y)) -> Some (x,y)
+                    | _ -> None) |> Option.get in
+                  numeric |> Expr.Set.add (bin ValueEqual lower (Expr.num 0.))
+                          |> Expr.Set.add (bin ValueEqual upper (Expr.num 1.))
+              | _ -> Alcotest.fail (label ^ " unexpected fallback " ^ kind) in
+            let status = smt_result_field "result" row in
+            Alcotest.(check bool) (label ^ " numeric probe is inconclusive") true
+              (List.mem status ["sat"; "unknown"] && smt_result_field "raw_unknown" row = "true");
+            ignore (observe kind status expected gamma);
+            check_probes tail
+        | [] -> Alcotest.fail (label ^ " missing complete fallback") in
+      check_probes rest;
       ignore (observe "required-complete" "unsat" frame gamma)
   | _ -> Alcotest.fail (label ^ " missing original suffix slice")
 
@@ -7882,6 +7904,7 @@ let symbolic_suffix_core_evidence ?(frame=suffix_role_frame) label fs gamma fail
   Alcotest.(check bool) (label ^ " suffix counterquery rejected") true
     (Option.is_none (Smt.check_sat fs gamma));
   let caller = "optional-symbolic-suffix-alpha-copy" in
+  let before = after_witnesses label before in
   let row = match symbolic_prefix_new_rows before with
     | first :: _ when smt_result_field "caller" first = caller
                    && smt_result_field "result" first = "unknown" ->
@@ -7890,7 +7913,8 @@ let symbolic_suffix_core_evidence ?(frame=suffix_role_frame) label fs gamma fail
         row
     | _ ->
         let row = symbolic_prefix_observe label before caller "unsat" copied copied_gamma in
-        check_final_core label before row;
+        Alcotest.(check (list string)) (label ^ " suffix core ends search") [row]
+          (symbolic_prefix_new_rows before);
         row in
   Alcotest.(check string) (label ^ " unchanged optional cap") "5000"
     (smt_result_field "timeout_ms" row);
