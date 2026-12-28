@@ -35,7 +35,7 @@ module Make (SPState : PState.S) = struct
    *  ------------------------------------------------------------------
 **)
 
-  let preprocess_lists ~fresh (a : Asrt.t) =
+  let preprocess_lists (a : Asrt.t) =
     (* 1 - Find the lists for which we know the length *)
     let find_list_exprs_to_concretize (a : Asrt.t) :
         (Expr.t, Expr.t list) Hashtbl.t =
@@ -46,7 +46,7 @@ module Make (SPState : PState.S) = struct
         | Pure (BinOp (UnOp (LstLen, le), Equal, Lit (Int i)))
         | Pure (BinOp (Lit (Int i), Equal, UnOp (LstLen, le))) ->
             let les =
-              List.init (Z.to_int i) (fun _ -> Expr.LVar (fresh ()))
+              List.init (Z.to_int i) (fun _ -> Expr.LVar (LVar.alloc ()))
             in
             [ (le, les) ]
         | _ -> []
@@ -108,13 +108,13 @@ module Make (SPState : PState.S) = struct
       to types
 
       the store is assumed to contain all the program variables in le *)
-  let rec normalise_lexpr ~fresh
+  let rec normalise_lexpr
       ?(no_types = false)
       ?(store = SStore.init [])
       ?(subst = SESubst.init [])
       (gamma : Type_env.t)
       (le : Expr.t) =
-    let f = normalise_lexpr ~fresh ~no_types ~store ~subst gamma in
+    let f = normalise_lexpr ~no_types ~store ~subst gamma in
 
     let result : Expr.t =
       match (le : Expr.t) with
@@ -129,7 +129,7 @@ module Make (SPState : PState.S) = struct
           match value with
           | Some value -> value
           | None ->
-              let new_lvar = fresh () in
+              let new_lvar = LVar.alloc () in
               SStore.put store pvar (LVar new_lvar);
               SESubst.put subst (PVar pvar) (LVar new_lvar);
               LVar new_lvar)
@@ -240,7 +240,7 @@ module Make (SPState : PState.S) = struct
               | Some t -> Type_env.update new_gamma x t
               | None -> Type_env.remove new_gamma x)
             bt;
-          let ne = normalise_lexpr ~fresh ~no_types ~store ~subst new_gamma e in
+          let ne = normalise_lexpr ~no_types ~store ~subst new_gamma e in
           let lvars = Expr.lvars ne in
           let bt = List.filter (fun (x, _) -> SS.mem x lvars) bt in
           match (bt, le) with
@@ -283,12 +283,16 @@ module Make (SPState : PState.S) = struct
      -----------------------------------------------------
      _____________________________________________________
   *)
-  let normalise_pure_assertions ~fresh ~store_name
+  let normalise_pure_assertions
       (store : SStore.t)
       (gamma : Type_env.t)
       (subst : SESubst.t)
       (args : SS.t option)
       (fs : Expr.t list) : PFS.t =
+    let store_name var =
+      let name = make_lvar_name var in
+      if LVar.is_reserved name then LVar.alloc () else name
+    in
     let pvar_equalities = Hashtbl.create 1 in
     let non_store_pure_assertions = Stack.create () in
 
@@ -413,7 +417,7 @@ module Make (SPState : PState.S) = struct
       let rewrite_assignment var =
         try
           let le = Hashtbl.find pvar_equalities var in
-          let le' = normalise_lexpr ~fresh ~store ~subst gamma le in
+          let le' = normalise_lexpr ~store ~subst gamma le in
           SStore.put store var le';
           ()
         with _ ->
@@ -478,7 +482,7 @@ module Make (SPState : PState.S) = struct
 
       while not (Stack.is_empty non_store_pure_assertions) do
         let p_assertion = Stack.pop non_store_pure_assertions in
-        let p_assertion' = normalise_lexpr ~fresh ~store ~subst gamma p_assertion in
+        let p_assertion' = normalise_lexpr ~store ~subst gamma p_assertion in
         PFS.extend pfs p_assertion';
         cur_index := !cur_index + 1
       done;
@@ -545,7 +549,7 @@ module Make (SPState : PState.S) = struct
       ([], [], [], [], []) a
 
   (** Normalise type assertions (Intialise type environment *)
-  let normalise_types ~fresh
+  let normalise_types
       (store : SStore.t)
       (gamma : Type_env.t)
       (subst : SESubst.t)
@@ -557,7 +561,7 @@ module Make (SPState : PState.S) = struct
             m "%s : %s" ((Fmt.to_to_string Expr.pp) e) (Type.str t)))
       type_list;
 
-    let fe = normalise_lexpr ~fresh ~store ~subst gamma in
+    let fe = normalise_lexpr ~store ~subst gamma in
 
     let type_check_lexpr (le : Expr.t) (t : Type.t) : bool =
       let le_type, success = Typing.type_lexpr gamma le in
@@ -602,14 +606,14 @@ module Make (SPState : PState.S) = struct
   let normalise_wands (wands : Wands.wand list) : Wands.t = Wands.init wands
 
   (** Normalise Predicate Assertions (Initialise Predicate Set) *)
-  let normalise_preds ~fresh
+  let normalise_preds
       (pred_defs : (string, MP.pred) Hashtbl.t)
       (store : SStore.t)
       (pfs : PFS.t)
       (gamma : Type_env.t)
       (subst : SVal.SESubst.t)
       (pred_asrts : (string * Expr.t list) list) : Preds.t =
-    let fe = normalise_lexpr ~fresh ~store ~subst gamma in
+    let fe = normalise_lexpr ~store ~subst gamma in
     let preds = Preds.init [] in
 
     List.iter
@@ -718,7 +722,7 @@ module Make (SPState : PState.S) = struct
     SESubst.merge_left exported (compose_substs subst final_subst);
     exported
 
-  let normalise_core_asrts ~fresh
+  let normalise_core_asrts
       (store : SStore.t)
       (pfs : PFS.t)
       (gamma : Type_env.t)
@@ -728,7 +732,7 @@ module Make (SPState : PState.S) = struct
       (string * Expr.t list * Expr.t list) list * SESubst.t * SESubst.t =
     let new_pfs = normalisation_phase "core_pfs_copy" (PFS.length pfs) (fun () ->
       PFS.copy pfs) in
-    let fe = normalise_lexpr ~fresh ~store ~subst gamma in
+    let fe = normalise_lexpr ~store ~subst gamma in
     let c_asrts' =
       normalisation_phase "core_arguments" (List.length c_asrts) (fun () ->
       List.map
@@ -863,12 +867,14 @@ module Make (SPState : PState.S) = struct
     let a = Reduction.reduce_assertion a in
     let subst = SESubst.init [] in
 
+    (* Numeric equality relates opposite signed zeros. Only value equality
+       justifies replacing one logical variable with the other. *)
     let find_spec_var_eqs (a : Asrt.atom) =
       match a with
-      | Pure (BinOp (LVar x, Equal, LVar y))
+      | Pure (BinOp (LVar x, ValueEqual, LVar y))
         when is_spec_var_name x && not (is_spec_var_name y) ->
           SESubst.put subst (LVar y) (LVar x)
-      | Pure (BinOp (LVar x, Equal, LVar y))
+      | Pure (BinOp (LVar x, ValueEqual, LVar y))
         when is_spec_var_name y && not (is_spec_var_name x) ->
           SESubst.put subst (LVar x) (LVar y)
       | _ -> ()
@@ -886,22 +892,14 @@ module Make (SPState : PState.S) = struct
       (a : Asrt.t) : ((SPState.t * SESubst.t) list, string) result =
     (* Parsed and linked assertions may already use internal names. Avoid
        both named store aliases and numeric temporaries from the allocator. *)
-    let reserved = Asrt.lvars a in
-    let rec fresh () =
-      let name = LVar.alloc () in
-      if SS.mem name reserved then fresh () else name
-    in
-    let store_name var =
-      let name = make_lvar_name var in
-      if SS.mem name reserved then fresh () else name
-    in
+    LVar.with_reserved (SS.filter is_internal_lvar_name (Asrt.lvars a)) @@ fun () ->
     let falsePFs pfs = PFS.mem pfs Expr.false_ in
     normalisation_phase "original_domains" (List.length a) (fun () ->
     (if !Config.Verification.total then
        let subst =
          SESubst.init
            (List.map
-              (fun x -> (Expr.PVar x, Expr.LVar (fresh ())))
+              (fun x -> (Expr.PVar x, Expr.LVar (LVar.alloc ())))
               (SS.elements (Asrt.pvars a)))
        in
        let original = SESubst.substitute_asrt subst ~partial:true a in
@@ -920,7 +918,7 @@ module Make (SPState : PState.S) = struct
           svars);
 
     (* Step 1 -- Preprocess list expressions - resolve l-nth(E, i) when possible  *)
-    let a = normalisation_phase "preprocess_lists" (List.length a) (fun () -> preprocess_lists ~fresh a) in
+    let a = normalisation_phase "preprocess_lists" (List.length a) (fun () -> preprocess_lists a) in
 
     (* Step 2a -- Create empty symbolic heap, symbolic store, typing environment, and substitution *)
     let store = SStore.init [] in
@@ -944,7 +942,7 @@ module Make (SPState : PState.S) = struct
      * 3.2 - pure assertions -> initialises store and pfs
      *)
     let success = normalisation_phase "normalise_types" (List.length types) (fun () ->
-      normalise_types ~fresh store gamma subst types) in
+      normalise_types store gamma subst types) in
     if not success then (
       L.verbose (fun m ->
           m
@@ -953,7 +951,7 @@ module Make (SPState : PState.S) = struct
       Error "normalise_assertion: type assertions could not be normalised")
     else
       let pfs = normalisation_phase "pure_normalization" (List.length pfs) (fun () ->
-        normalise_pure_assertions ~fresh ~store_name store gamma subst pvars pfs) in
+        normalise_pure_assertions store gamma subst pvars pfs) in
       if falsePFs pfs then (
         L.verbose (fun m ->
             m "WARNING: normalise_assertion: pure formulae false");
@@ -967,7 +965,7 @@ module Make (SPState : PState.S) = struct
 
         (* Step 5 -- normalise core assertions *)
         let c_asrts', subst', subst =
-          normalise_core_asrts ~fresh store pfs gamma svars subst c_asrts
+          normalise_core_asrts store pfs gamma svars subst c_asrts
         in
 
         (* Step 6 -- Extend pfs with info on subst *)
@@ -977,7 +975,7 @@ module Make (SPState : PState.S) = struct
         L.verbose (fun m -> m "PFS after extenzion:\n%a" PFS.pp pfs);
 
         (* Step 7 -- Construct the state *)
-        let preds' = normalise_preds ~fresh pred_defs store pfs gamma subst preds in
+        let preds' = normalise_preds pred_defs store pfs gamma subst preds in
         let wands' = normalise_wands wands in
         let astate : SPState.t =
           SPState.make_p ~preds:pred_defs ~init_data ~store ~pfs ~gamma

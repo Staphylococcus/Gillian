@@ -43,6 +43,7 @@ type t
     verification of the same linked program only. *)
 val create : ('a, int) Prog.t -> t
 
+val with_input_names : t option -> (unit -> 'a) -> 'a
 val slots : t -> slot list
 
 (** Resolve an original case across all its expansions. An [Unproved] value

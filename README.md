@@ -46,8 +46,11 @@ slot. An interrupted run supplies no proof, even for an earlier successful slot.
 
 The normalizer substitutes predicate arguments simultaneously. For example,
 in a call `P(y, true)` to `P(x : Int, y : Bool)`, the integer constraint
-applies to the caller's `y`. Generated store and temporary variables avoid
-logical names already present in the precondition.
+applies to the caller's `y`. Before unfolding predicates, the verifier
+reserves internal logical names from the linked program so fresh variables
+cannot capture them. When replacing one logical variable with another, the
+normalizer requires exact value equality (`v==`). Numeric equality (`==`)
+allows opposite signed zeros.
 
 The normalizer distinguishes an unsatisfiable state from a feasible state
 that disappears during memory substitution. An empty expansion, failed

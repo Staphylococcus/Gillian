@@ -967,6 +967,7 @@ let add_closing_tokens preds =
     guarded_predicates
 
 let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
+  Total_cases.with_input_names cases @@ fun () ->
   Preparation_provenance.with_preprocess prog @@ fun () ->
   L.Phase.with_normal ~title:"Logic preprocessing" @@ fun () ->
   Prog_env.using_prog prog @@ fun () ->

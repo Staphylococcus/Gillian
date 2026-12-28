@@ -42,7 +42,34 @@ type expansion = { slot : slot; mutable generated : check array }
 let expansion slot = { slot; generated = [||] }
 
 type target = { original : slot array; mutable expanded : expansion array }
-type t = (kind * string, target) Hashtbl.t
+type t = { targets : (kind * string, target) Hashtbl.t; reserved : SS.t }
+
+(* Predicate unfolding freshens local variables before the normalizer sees
+   a case. Reserve the linked input's internal names across both phases. *)
+let input_names (prog : ('a, int) Prog.t) =
+  let names = ref SS.empty in
+  let collect =
+    object
+      inherit [_] Visitors.iter
+
+      method! visit_LVar () x =
+        if String.starts_with ~prefix:Names.lvar_prefix x then
+          names := SS.add x !names
+    end
+  in
+  let visit table f = Hashtbl.iter (fun _ x -> f () x) table in
+  visit prog.procs collect#visit_proc;
+  visit prog.preds collect#visit_pred;
+  visit prog.lemmas collect#visit_lemma;
+  visit prog.only_specs collect#visit_spec;
+  visit prog.bi_specs collect#visit_bispec;
+  visit prog.macros collect#visit_macro;
+  !names
+
+let with_input_names cases f =
+  match cases with
+  | None -> f ()
+  | Some t -> LVar.with_reserved t.reserved f
 
 let requested prog =
   let procedures = SS.of_list (Prog.get_noninternal_proc_names prog) in
@@ -106,10 +133,12 @@ let create prog : t =
       add Lemma name
         (List.map (fun _ -> Option.is_none lemma.lemma_proof) lemma.lemma_specs))
     lemmas;
-  targets
+  { targets; reserved = input_names prog }
 
 let slots (t : t) =
-  Hashtbl.fold (fun _ target acc -> Array.to_list target.original @ acc) t []
+  Hashtbl.fold
+    (fun _ target acc -> Array.to_list target.original @ acc)
+    t.targets []
   |> List.sort (fun a b -> Stdlib.compare a.identity b.identity)
 
 let check_reason check =
@@ -160,7 +189,7 @@ let verdict slot =
 (* Only feasible cases supply a callable plan. Preserve the legacy CLI's
    rejection of an entirely empty proof, independently of case verdicts. *)
 let coverage (t : t) kind name =
-  let original = (Hashtbl.find t (kind, name)).original in
+  let original = (Hashtbl.find t.targets (kind, name)).original in
   let rec check i feasible =
     if i = Array.length original then
       if feasible then Ok ()
@@ -202,13 +231,15 @@ let finish_group (t : t) kind name result =
              if check.uses_induction && check.result = Some (Ok ()) then
                check.outcomes <- Incomplete reason :: check.outcomes)
            slot.checks)
-       (Hashtbl.find t (kind, name)).original);
+       (Hashtbl.find t.targets (kind, name)).original);
   result
 
 (* Assign ownership as the expander emits each group, including zero outputs.
    Never match on assertion contents or on the order tests later execute. *)
 let expand (cases : t option) kind name f inputs =
-  match Option.bind cases (fun t -> Hashtbl.find_opt t (kind, name)) with
+  match
+    Option.bind cases (fun t -> Hashtbl.find_opt t.targets (kind, name))
+  with
   | None -> List.concat (List.mapi f inputs)
   | Some target ->
       if Array.length target.original <> List.length inputs then
@@ -229,7 +260,7 @@ let expand (cases : t option) kind name f inputs =
       List.concat groups
 
 let lookup (t : t) kind name index =
-  (Hashtbl.find t (kind, name)).expanded.(index)
+  (Hashtbl.find t.targets (kind, name)).expanded.(index)
 
 let preparation_error cases kind name index reason =
   Option.iter

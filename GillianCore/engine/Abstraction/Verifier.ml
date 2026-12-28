@@ -1532,6 +1532,7 @@ struct
       (incremental : bool)
       (source_files : SourceFiles.t option) : unit Gillian_result.t =
     L.Phase.with_normal ~title:"Program verification" @@ fun () ->
+    Total_cases.with_input_names cases @@ fun () ->
     let open ResultsDir in
     let open ChangeTracker in
     if !Config.Verification.proof_final_locals <> [] &&

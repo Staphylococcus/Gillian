@@ -976,6 +976,46 @@ spec answer(x,y,z)
 proc answer(x,y,z) { ret := 0i; return };
 |}
 
+let unfolding_avoids_input () =
+  (* Start from the same allocator state as a fresh CLI process. *)
+  LVar.reset ();
+  expect_second_failure
+    {|
+pure pred P(x : Int) : types(#z : Int) * (#z == 0i);
+spec answer(y)
+[[ (y == 0i) ]] [[ (ret == 0i) ]] normal;
+[[ (y == #lvar_0) * types(#lvar_0 : Int) * (#lvar_0 == 1i) * P(y) ]]
+[[ (ret == 1i) ]] normal
+proc answer(y) { ret := 0i; return };
+|}
+
+let signed_zero_precondition () =
+  expect_second_failure
+    {|
+pure pred P(x : Num) : types(#z : Num) * (x == #z) * (not (x v== #z));
+spec answer(y)
+[[ (y == 0i) ]] [[ (ret == 0i) ]] normal;
+[[ (y v== #a) * types(#a : Num) * P(#a) ]] [[ (ret == 1i) ]] normal
+proc answer(y) { ret := 0i; return };
+|}
+
+let scoped_names () =
+  let open Containers in
+  let outer = "#lvar_outer" and inner = "#lvar_inner" in
+  let check name expected =
+    Alcotest.(check bool) name expected (LVar.is_reserved name)
+  in
+  LVar.with_reserved (SS.singleton outer) (fun () ->
+      (try
+         LVar.with_reserved (SS.singleton inner) (fun () ->
+             check outer true;
+             check inner true;
+             raise Exit)
+       with Exit -> ());
+      check outer true;
+      check inner false);
+  check outer false
+
 let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
@@ -986,6 +1026,9 @@ let tests =
         predicate_arguments "(y == #n) * types(#n : Int) * P(#n,true)" );
       ("store name already in precondition", distinct_store_variable "#lvar_x");
       ("store name control", distinct_store_variable "#j");
+      ("restore allocated names after interruption", scoped_names);
+      ("predicate unfolding avoids an input name", unfolding_avoids_input);
+      ("unfolding preserves opposite signed zeros", signed_zero_precondition);
       ("cycle breaker avoids an input name", cyclic_store_variable);
       ("recursive lemma support", recursive_lemma);
       ("logical sibling after unsupported command", mixed_lemma);
