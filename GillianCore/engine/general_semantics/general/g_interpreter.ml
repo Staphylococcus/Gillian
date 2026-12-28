@@ -686,16 +686,14 @@ struct
               Expr.pp e;
           let ne = Expr.negate e in
           let state' = State.copy state in
-          let then_states =
-            match State.assume_a state [ e ] with
-            | Some state -> eval_lcmds prog lcmds_t ~annot state
+          let side state condition commands =
+            Total_cases.branch prog.MP.current_check @@ fun () ->
+            match State.assume_a state [ condition ] with
+            | Some state -> eval_lcmds prog commands ~annot state
             | None -> Res_list.vanish
           in
-          let else_states =
-            match State.assume_a state' [ ne ] with
-            | Some state -> eval_lcmds prog lcmds_e ~annot state
-            | None -> Res_list.vanish
-          in
+          let then_states = side state e lcmds_t in
+          let else_states = side state' ne lcmds_e in
           then_states @ else_states
 
     and eval_lcmd
@@ -737,6 +735,7 @@ struct
             && Option.is_none prog.lemma_induction
           then Totality.unsupported "proof command produced no outcomes.";
           let** new_state = outcomes in
+          Total_cases.branch prog.current_check @@ fun () ->
           eval_lcmds ~top prog rest_lcmds ~annot new_state
   end
 
@@ -1131,6 +1130,10 @@ struct
                             if Option.is_none prog.totality then
                               Totality.unsupported "raw argument summaries require total verification.";
                             v_args in
+                      (match prog.totality with
+                      | Some ctx when ctx.name = pid ->
+                          Total_cases.use_induction prog.current_check
+                      | _ -> ());
                       exec_with_spec spec x j args pid subst symb_exec_proc
                         eval_state)
               | None ->
@@ -2257,11 +2260,20 @@ struct
       laction_fuel : CConf.t list =
     let states =
       match get_cmd prog cs i with
-      | _, (_, LAction _) -> simplify state
+      | _, (_, LAction _) ->
+          Total_cases.branch prog.current_check (fun () ->
+              let states = simplify state in
+              if states = [] then
+                Total_cases.record prog.current_check
+                  (Incomplete
+                     (OperationError
+                        "State lost during simplification before a memory action"));
+              states)
       | _ -> [ state ]
     in
     List.concat_map
       (fun state ->
+        Total_cases.branch prog.current_check @@ fun () ->
         let last_known_loc = ref last_known_loc in
         try
           evaluate_cmd prog state cs iframes prev prev_loop_ids i b_counter
@@ -2604,9 +2616,6 @@ struct
           cconf
         in
         let proc_name, annot_cmd = get_cmd prog cs i in
-        if !Config.Verification.total then
-          Totality.unsupported
-            "exploration budget exhausted; totality proof is incomplete.";
         if !Config.current_exec_mode <> Exec_mode.BiAbduction then
           L.normal (fun m -> m "WARNING: MAX BRANCHING STOP: %d.\n" b_counter);
         L.set_previous prev_cmd_report_id;
@@ -2758,17 +2767,25 @@ struct
           in
           debug_log conf rest_confs;
 
+          let stop_path reason =
+            let _ = Total_cases.branch prog.current_check (fun () ->
+                Totality.unsupported reason) in
+            continue_or_pause rest_confs
+              (fun ?selector () -> f rest_confs selector results)
+              eval_step_state
+          in
           match conf with
           | None -> Handle_conf.none eval_step_state
           | Some (ConfCont ({ branch_count; _ } as c))
             when branch_count < !Config.max_branching ->
               Handle_conf.cont c eval_step_state
+          | Some (ConfCont _) when !Config.Verification.total ->
+              stop_path "exploration budget exhausted; totality proof is incomplete."
           | Some (ConfCont c) -> Handle_conf.max_branch c eval_step_state
           | Some (ConfErr c) -> Handle_conf.err c eval_step_state
           | Some (ConfFinish c) -> Handle_conf.finish c eval_step_state
           | Some (ConfSusp _) when !Config.Verification.total ->
-              Totality.unsupported
-                "suspended procedure call; totality proof is incomplete."
+              stop_path "suspended procedure call; totality proof is incomplete."
           | Some (ConfSusp c) when retry -> Handle_conf.susp c eval_step_state
           | Some _ ->
               continue_or_pause rest_confs

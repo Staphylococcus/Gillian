@@ -21,6 +21,20 @@ type ('annot, 'label) t = {
   predecessors : (string * int * int, int) Hashtbl.t;
 }
 
+(* The parser and the verifier both allocate before lemma elaboration.
+   Include the implicit logical parameter bindings of Lemma.add_param_bindings. *)
+let internal_lvars (prog : ('a, 'b) t) =
+  let collect = new Visitors.internal_lvars in
+  let visit table f = Hashtbl.iter (fun _ x -> f () x) table in
+  visit prog.procs collect#visit_proc;
+  visit prog.preds collect#visit_pred;
+  visit prog.lemmas collect#visit_lemma;
+  visit prog.only_specs collect#visit_spec;
+  visit prog.bi_specs collect#visit_bispec;
+  visit prog.macros collect#visit_macro;
+  visit prog.funcs collect#visit_func;
+  collect#names
+
 let make
     ~imports
     ~lemmas

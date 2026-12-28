@@ -32,7 +32,84 @@ distinct. An empty slot alone establishes no proof. A failed pure postcondition
 can retain the model of its own surviving match error. Gillian discards models
 from recovered alternatives and leaves ambiguous failures without a model.
 
-Run the controls from the repository root with
+### Interpreting total verification
+
+After verification finishes, call `Engine.Total_cases.verdict` on each original
+slot. An interrupted run supplies no proof, even for an earlier successful slot.
+
+| Verdict | Evidence |
+| --- | --- |
+| `Vacuously_proved reason` | The precondition reduces to false, or every expansion produces states and the solver rejects all of them as unsatisfiable. |
+| `Unproved failure` | A definitive failure takes precedence over unresolved siblings. The failure keeps its diagnostic and any model from the same check. |
+| `Unknown reason` | A check remains incomplete, the verifier skipped it, or required support is missing. |
+| `Proved` | All feasible checks succeed and every required supporting proof holds. |
+
+Each original case fixes its free precondition variables and any implicit
+lemma parameters before unfolding. Every expansion keeps those inputs
+through normalization and postcondition matching, even for names such as
+`#lvar_0` and `#loc_0`. Lemma applications and explicit unfolds require
+fresh, distinct output names. Before evaluating the arguments, the verifier
+checks the outputs against every free logical variable in those arguments,
+the current proof state and any suspended caller.
+
+A variable that occurs only in a postcondition can take a value during
+matching. A caller cannot choose that value through `use_subst`. In total
+mode a substitution selects only cases with the requested label and
+can supply each declared input witness at most once. When a call omits
+a binding, the matcher keeps postcondition-only witnesses local even if
+the caller uses the same name. The verifier still checks
+the selected precondition against the call arguments.
+
+The normalizer substitutes predicate arguments simultaneously. For example,
+in a call `P(y, true)` to `P(x : Int, y : Bool)`, the integer constraint
+applies to the caller's `y`. The parser gives each `_` a distinct name
+that avoids explicit names, even those later in the input. Before unfolding
+predicates, the verifier reserves both explicit names and the implicit
+logical bindings of lemma parameters.
+
+The normalizer uses exact value equality (`v==`) to substitute logical
+variables and restore their bindings. Numeric equality (`==`) allows
+opposite signed zeros and rejects NaN even when comparing it to itself.
+When both equalities can bind a witness, the matcher tries the exact
+binding first and checks the numeric constraint against that value.
+The matcher prefers a direct binding over solving an arithmetic expression
+backwards, since floating-point operations can round. It also retains the
+previous order, which tries exact constraints first, when that order yields
+a different plan. This can recover the other sign of zero even when an
+alias or a negated comparison distinguishes it. Both plans check every
+assertion. The matcher tries these two orders for the whole case and can
+miss a solution when independent witnesses need different orders.
+
+When a proof command supplies a witness, the verifier updates the existing
+postcondition plan so exact aliases can use that value. For example, a
+witness of `-0.0` matches a return value of `+0.0` under `==` and fails under
+`v==`. Preparation still requires an initial plan before the body runs.
+
+The normalizer distinguishes an unsatisfiable state from a feasible state
+that disappears during memory substitution. An empty expansion, failed
+resource production, or an empty result from simplification before a
+memory action, final simplification, or postcondition matching cannot
+establish a proof. In total mode the matcher
+can exhaust its alternatives without producing a match or a diagnostic.
+The verifier treats that result as inconclusive. The same rule covers a
+procedure or lemma with no completed outcomes, an unresolved required solver
+query, or exhausted exploration. Checked pruning can leave a valid proof
+when another feasible alternative succeeds.
+
+If a procedure or lemma uses its own specification as an induction hypothesis,
+the verifier requires the whole group to succeed. Otherwise, a case that
+relied on induction receives `Unknown` even if its local checks passed.
+Direct proofs and definitive failures keep their verdicts.
+
+The verifier skips matching plans for declarations with no executable checks.
+Only feasible cases contribute to callable summaries. The verifier checks
+every original case before admitting a summary and retains the surviving
+precondition guards. An entirely vacuous group supplies no callable summary
+and keeps the CLI's nonzero exit. A local failure can block a caller while
+independent checks continue. The CLI exit status describes the whole run.
+
+See the [explicit-unfold controls](Gillian-JS/regressions/explicit-unfold-totality/README.md#case-verdicts)
+for examples of all four verdicts. Run the controls from the repository root with
 `dune exec GillianCore/test/run_tests.exe -- test "Total cases"`.
 
 # License

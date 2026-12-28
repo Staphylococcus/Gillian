@@ -58,6 +58,7 @@ type 'annot prog = {
   specs : (string, spec) Hashtbl.t;
   lemmas : (string, lemma) Hashtbl.t;
   coverage : (string * int, int) Hashtbl.t;
+  current_check : Total_cases.check option;
   proved_lemmas : SS.t;
   lemma_induction : ProofDependencies.induction option;
   totality : Totality.context option;
@@ -310,7 +311,7 @@ let rec learn_expr
               e'_outs @ learn_expr kb' rest_base_expr e
             else []
         | _ -> [])
-  (* Floating-point plus is invertible *)
+  (* Subtraction proposes a witness for floating-point addition. *)
   | BinOp (e1, FPlus, e2) -> (
       (* If both operands are known or both are unknown, nothing can be done *)
       let ike1, ike2 = (is_known_expr kb e1, is_known_expr kb e2) in
@@ -330,7 +331,7 @@ let rec learn_expr
       | true, true | false, false -> []
       | true, false -> f (BinOp (base_expr, IMinus, e1)) e2
       | false, true -> f (BinOp (base_expr, IMinus, e2)) e1)
-  (* Floating-point minus is invertible in two different ways *)
+  (* Either operand of floating-point subtraction can suggest a witness. *)
   | BinOp (e1, FMinus, e2) -> (
       (* If both operands are known or both are unknown, nothing can be done *)
       let ike1, ike2 = (is_known_expr kb e1, is_known_expr kb e2) in
@@ -673,7 +674,7 @@ let simplify_asrts ?(sorted = true) a =
     let overlapping = List.sort_uniq Asrt.compare_atom overlapping in
     List.sort Asrt.prioritise (separating @ overlapping)
 
-let s_init_atoms ~preds kb atoms =
+let plan_atoms ~prefer_direct ~preds kb atoms =
   let step_of_atom ~kb atom =
     (* Explicit core inputs cannot be supplied by learning its outputs. Defer
        that work until at least one original input alternative is available;
@@ -694,6 +695,31 @@ let s_init_atoms ~preds kb atoms =
       |> List.find_map (fun (ins, outs) ->
              if KB.subset ins kb then Some (atom, outs) else None)
   in
+  (* A direct binding preserves the supplied value. An inverse such as
+     1.1 - 1.0 can round differently from the witness for x + 1.0 = 1.1.
+     Prefer exact bindings, then numeric ones, over arithmetic inversion. *)
+  let next_step kb rest =
+    let direct op = function
+      | Asrt.Pure (BinOp (lhs, cmp, rhs)) as atom when cmp = op ->
+          let learn var value =
+            match var with
+            | Expr.LVar _ when not (KB.mem var kb) -> is_known_expr kb value
+            | _ -> false
+          in
+          if learn lhs rhs || learn rhs lhs then step_of_atom ~kb atom
+          else None
+      | _ -> None
+    in
+    match List_utils.pop_map (step_of_atom ~kb) rest with
+    | Some ((Asrt.Pure _, _ :: _), _) as first when prefer_direct -> (
+        match List_utils.pop_map (direct ValueEqual) rest with
+        | Some _ as exact -> exact
+        | None -> (
+            match List_utils.pop_map (direct Equal) rest with
+            | Some _ as numeric -> numeric
+            | None -> first))
+    | first -> first
+  in
   let rec search current kb rest =
     L.tmi (fun m ->
         m "KNOWN: @[%a@].@\n@[<v 2>CUR MP:@\n%a@]@\nTO VISIT: @[%a@]" kb_pp kb
@@ -706,7 +732,7 @@ let s_init_atoms ~preds kb atoms =
         L.verbose (fun m -> m "Successfully created MP.");
         Ok result
     | rest -> (
-        match List_utils.pop_map (step_of_atom ~kb) rest with
+        match next_step kb rest with
         | None ->
             L.verbose (fun m -> m "No assertions left to visit.");
             Error rest
@@ -717,8 +743,10 @@ let s_init_atoms ~preds kb atoms =
   in
   search [] kb atoms
 
-let s_init ~(preds : (string, int list) Hashtbl.t) (kb : KB.t) (a : Asrt.t) :
-    (step list, Asrt.t) result =
+let s_init_atoms ~preds kb atoms =
+  plan_atoms ~prefer_direct:!Config.Verification.total ~preds kb atoms
+
+let prepare_atoms kb a =
   L.verbose (fun m -> m "Entering s-init on: %a\n\nKB: %a\n" Asrt.pp a kb_pp kb);
   let a =
     if !Config.Verification.total then
@@ -729,8 +757,32 @@ let s_init ~(preds : (string, int list) Hashtbl.t) (kb : KB.t) (a : Asrt.t) :
         a
     else a
   in
-  let atoms = simplify_asrts a in
-  s_init_atoms ~preds kb atoms
+  simplify_asrts a
+
+let s_init ~preds kb a = s_init_atoms ~preds kb (prepare_atoms kb a)
+
+(* A numeric binding can choose the wrong sign of zero. Keep the previous
+   exact-first plan as an alternative even if the distinguishing constraint
+   is indirect or negated. Both plans check every atom. *)
+let case_plans ~preds kb a =
+  let atoms = prepare_atoms kb a in
+  let primary = s_init_atoms ~preds kb atoms in
+  let learns_witness = function
+    | Asrt.Pure _, _ :: _ -> true
+    | _ -> false
+  in
+  match primary with
+  | Ok steps when !Config.Verification.total && List.exists learns_witness steps ->
+      let exact, rest =
+        List.partition
+          (function Asrt.Pure (BinOp (_, ValueEqual, _)) -> true | _ -> false)
+          atoms
+      in
+      (match plan_atoms ~prefer_direct:false ~preds kb (exact @ rest) with
+      | Ok other when not (List.equal equal_step steps other) ->
+          [ primary; Ok other ]
+      | _ -> [ primary ])
+  | _ -> [ primary ]
 
 let of_step_list ?post ?label (steps : step list) : t =
   let rec consume_steps = function
@@ -803,7 +855,7 @@ let init
   in
 
   let mps =
-    List.map
+    List.concat_map
       (fun (asrt, (lab, posts)) ->
         let existentials =
           Option.fold
@@ -817,7 +869,8 @@ let init
         L.verbose (fun m -> m "Known matchables: %a\n" kb_pp known_matchables);
         L.verbose (fun m -> m "Existentials: %a\n" kb_pp existentials);
         let known_matchables = KB.union known_matchables existentials in
-        (s_init ~preds known_matchables asrt, lab, posts))
+        case_plans ~preds known_matchables asrt
+        |> List.map (fun plan -> (plan, lab, posts)))
       asrts_posts
   in
   let successes, errors =
@@ -859,6 +912,21 @@ let pp ft mp =
   in
   aux ~prefix:"" mp
 
+(* Label completion runs during proof and at calls, even without use_subst.
+   Only inputs may fix a postcondition variable. Keep unused declarations
+   so calls can still supply them and check argument definedness. *)
+let summary_label (case : Spec.st) =
+  match Spec.label_vars_to_set case.ss_label with
+  | Some (name, declared) when !Config.Verification.total ->
+      let inputs = Asrt.lvars (fst case.ss_pre) in
+      let outputs =
+        List.fold_left
+          (fun acc (post, _) -> SS.union acc (Asrt.lvars post))
+          SS.empty case.ss_posts
+      in
+      Some (name, SS.diff declared (SS.diff outputs inputs))
+  | label -> label
+
 let init_specs (preds : (string, int list) Hashtbl.t) (specs : Spec.t list) :
     ((string, spec) Hashtbl.t, err) result =
   let u_specs = Hashtbl.create Config.medium_tbl_size in
@@ -886,7 +954,7 @@ let init_specs (preds : (string, int list) Hashtbl.t) (specs : Spec.t list) :
                            (pair ~sep:(any ": ") string (list ~sep:comma string))))
                     sspec.ss_label);
               ( fst sspec.ss_pre,
-                ( Spec.label_vars_to_set sspec.ss_label,
+                ( summary_label sspec,
                   Some (sspec.ss_flag, List.map fst sspec.ss_posts) ) ))
             spec.spec_sspecs
         in
@@ -1003,7 +1071,8 @@ let init_preds (preds : (string, Pred.t) Hashtbl.t) :
     Ok u_preds
   with MPError e -> Error e
 
-let init_prog ?preds_tbl ?selected_total_procs (prog : ('a, int) Prog.t) : 'a prog =
+let init_prog ?preds_tbl ?selected_total_procs
+    ?(unavailable = (SS.empty, SS.empty)) (prog : ('a, int) Prog.t) : 'a prog =
   let res =
     let open Syntaxes.Result in
     let all_specs : Spec.t list =
@@ -1023,7 +1092,14 @@ let init_prog ?preds_tbl ?selected_total_procs (prog : ('a, int) Prog.t) : 'a pr
               | _ -> true)
             all_specs
     in
-    let lemmas : Lemma.t list = Prog.get_lemmas prog in
+    (* Keep declarations for resolution and the proved-summary guards, but
+       never try to plan a group that produced no executable tests. *)
+    let procs, lemmas = unavailable in
+    let planned_specs = List.filter
+      (fun (s : Spec.t) -> not (SS.mem s.spec_name procs)) planned_specs in
+    let lemmas = List.filter
+      (fun (l : Lemma.t) -> not (SS.mem l.lemma_name lemmas))
+      (Prog.get_lemmas prog) in
     let* preds =
       match preds_tbl with
       | Some preds_tbl -> Ok preds_tbl
@@ -1051,6 +1127,7 @@ let init_prog ?preds_tbl ?selected_total_procs (prog : ('a, int) Prog.t) : 'a pr
       preds;
       lemmas;
       coverage;
+      current_check = None;
       proved_lemmas = SS.empty;
       lemma_induction = None;
       totality = None;

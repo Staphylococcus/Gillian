@@ -4,6 +4,10 @@ module LVar : sig
 
   (** @inline *)
   include Allocators.S with type t = string
+
+  (** Avoid existing logical names while allocating fresh variables in [f]. *)
+  val with_reserved : Containers.SS.t -> (unit -> 'a) -> 'a
+  val is_reserved : string -> bool
 end
 
 (** @canonical Gillian.Gil_syntax.ALoc *)
@@ -1131,6 +1135,9 @@ module Prog : sig
     predecessors : (string * int * int, int) Hashtbl.t;
         (** Table used for Phi-assignment *)
   }
+
+  (** Internal logical names, including implicit lemma parameter bindings. *)
+  val internal_lvars : ('a, 'b) t -> Containers.SS.t
 
   (** Makes a full program *)
   val make :
@@ -2952,6 +2959,11 @@ module Visitors : sig
     method visit_typ : 'c -> Type.t -> unit
     method private visit_unit : 'env. 'env -> unit -> unit
     method visit_unop : 'c -> UnOp.t -> unit
+  end
+
+  class ['s] internal_lvars : object ('s)
+    inherit ['s] iter
+    method names : Containers.SS.t
   end
 
   module Utils : sig

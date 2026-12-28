@@ -3972,11 +3972,15 @@ let reduce_assertion
     ?(gamma = Type_env.init ())
     (a : Asrt.t) : Asrt.t =
   let a = reduce_types a in
-  let a = clean_double_equalities a in
+  (* In total proofs, a Boolean equality can constrain an input. Numeric
+     equality is also too weak for substitution (opposite signed zeros).
+     Leave these constraints to typed simplification and matching. *)
+  let total = !Config.Verification.total in
+  let a = if total then a else clean_double_equalities a in
 
   let rec loop (a : Asrt.t) =
     let a' = reduce_assertion_loop matching pfs gamma a in
-    let equalities = extract_lvar_equalities a' in
+    let equalities = if total then [] else extract_lvar_equalities a' in
     let a' =
       List.fold_left
         (fun a (v, x) ->

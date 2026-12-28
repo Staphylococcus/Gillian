@@ -19,6 +19,57 @@ class ['s] iter =
     method visit_'label _ _ = ()
   end
 
+(* Fresh logical names must avoid binders even if the body never refers
+   to them, and implicit lemma parameters before elaboration. *)
+class ['s] internal_lvars =
+  object (self)
+    inherit ['s] iter as super
+    val mutable names = Containers.SS.empty
+    method names = names
+
+    method private reserve x =
+      if String.starts_with ~prefix:Names.lvar_prefix x then
+        names <- Containers.SS.add x names
+
+    method! visit_LVar _ x = self#reserve x
+
+    method! visit_Exists env binders body =
+      List.iter (fun (x, _) -> self#reserve x) binders;
+      super#visit_Exists env binders body
+
+    method! visit_ForAll env binders body =
+      List.iter (fun (x, _) -> self#reserve x) binders;
+      super#visit_ForAll env binders body
+
+    method! visit_single_spec env spec =
+      Option.iter
+        (fun (_, names) -> List.iter self#reserve names)
+        spec.TypeDef__.ss_label;
+      super#visit_single_spec env spec
+
+    method! visit_function_call env call =
+      Option.iter
+        (fun (_, bindings) ->
+          List.iter (fun (name, _) -> self#reserve name) bindings)
+        call.TypeDef__.bindings;
+      super#visit_function_call env call
+
+    method! visit_slcmd env cmd =
+      (match cmd with
+      | ApplyLem (_, _, targets) | SepAssert (_, targets) ->
+          List.iter self#reserve targets
+      | Unfold (_, _, Some bindings, _) ->
+          List.iter (fun (target, _) -> self#reserve target) bindings
+      | _ -> ());
+      super#visit_slcmd env cmd
+
+    method! visit_lemma env lemma =
+      List.iter
+        (fun p -> self#reserve (Names.make_svar_name p))
+        lemma.TypeDef__.lemma_params;
+      super#visit_lemma env lemma
+  end
+
 module Utils = struct
   module SS = Containers.SS
 

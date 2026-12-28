@@ -4,6 +4,31 @@ Three small GIL controls exercise checked-infeasible pruning during an explicit,
 nonrecursive lemma unfold. They are backend regressions; they do not establish
 an actual JavaScript or full-fold theorem.
 
+## Case verdicts
+
+From the repository root, run the focused tests with
+`dune exec GillianCore/test/run_tests.exe -- test "Total cases"`.
+These tests use the GIL verifier directly and require no frozen image.
+
+| Input | Evidence for the lemma | Case verdict |
+| --- | --- | --- |
+| `positive.gil` | One alternative survives, the other contradicts the path condition | `Proved` |
+| `wrong-post.gil` | The surviving alternative violates the postcondition | `Unproved` |
+| `all-infeasible.gil` | Explicit unfolding yields no completed outcomes | `Unknown` |
+| `vacuous.gil` | The original hypothesis requires both 0 and 1 for the same integer | `Vacuously_proved` |
+
+The last two controls both return a nonzero native exit code. The verifier
+withholds the lemma summary in both runs. Only the last control establishes
+a contradiction during preparation. To run it directly, use a temporary
+working directory and the normal Gillian-JS runtime installation.
+
+```sh
+gillian-js verify /path/to/explicit-unfold-totality/vacuous.gil -a --total \
+  --proc=answer --lemma=CheckChoice
+```
+
+The historical runner below covers its original catalogue only.
+
 ## Run selected cases
 
 The runner requires the retained, frozen backend and inventory helper named in

@@ -72,7 +72,7 @@ let parameter_types (preds : (string, Pred.t) Hashtbl.t) (lemma : t) : t =
 
 let add_param_bindings (lemma : t) =
   let params = lemma.lemma_params in
-  let lvar_params = List.map (fun x -> "#" ^ x) params in
+  let lvar_params = List.map Names.make_svar_name params in
   let param_eqs =
     List.map2
       (fun pv lv -> Asrt.Pure (Expr.BinOp (PVar pv, ValueEqual, LVar lv)))

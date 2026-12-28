@@ -36,6 +36,7 @@ type 'annot prog = {
   specs : (string, spec) Hashtbl.t;
   lemmas : (string, lemma) Hashtbl.t;
   coverage : (string * int, int) Hashtbl.t;
+  current_check : Total_cases.check option;
   proved_lemmas : Containers.SS.t;
   lemma_induction : ProofDependencies.induction option;
   totality : Totality.context option;
@@ -80,9 +81,14 @@ val init :
   (Asrt.t * ((string * SS.t) option * (Flag.t * Asrt.t list) option)) list ->
   (t, Asrt.t list) result
 
+(** Use the same input witnesses when proving a case and calling it.
+    Post-only variables stay local to the postcondition in total mode. *)
+val summary_label : Spec.st -> label option
+
 val init_prog :
   ?preds_tbl:(string, pred) Hashtbl.t ->
   ?selected_total_procs:SS.t ->
+  ?unavailable:(SS.t * SS.t) ->
   ('a, int) Prog.t ->
   'a prog
 

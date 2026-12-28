@@ -3,8 +3,6 @@ open Containers
 module L = Logging
 module SESubst = SVal.SESubst
 
-let new_lvar_name var = lvar_prefix ^ var
-
 module Make (SPState : PState.S) = struct
   (* Diagnostic only: wall time can be adjusted; process CPU excludes children.
      No exception is caught, and no expression or proof state is inspected here. *)
@@ -291,6 +289,10 @@ module Make (SPState : PState.S) = struct
       (subst : SESubst.t)
       (args : SS.t option)
       (fs : Expr.t list) : PFS.t =
+    let store_name var =
+      let name = make_lvar_name var in
+      if LVar.is_reserved name then LVar.alloc () else name
+    in
     let pvar_equalities = Hashtbl.create 1 in
     let non_store_pure_assertions = Stack.create () in
 
@@ -376,7 +378,7 @@ module Make (SPState : PState.S) = struct
      *      (x = y + 1) * (y = #z) ==> (x = #z + 1) * (y = #z)
      *      (x = y + 1) * (y = (3 * x) - 2) ==>
           (x = #w + 1) * (y = #y) * (#y = (3 * (#y + 1)) - 2)
-          where #y = new_lvar_name (y)
+          where #y = store_name y
      * ------------------------------------------------------------------------
      *)
     let normalise_pvar_equalities
@@ -396,9 +398,10 @@ module Make (SPState : PState.S) = struct
       let remove_assignment var =
         try
           let e = Hashtbl.find pvar_equalities var in
-          Stack.push
-            (Expr.BinOp (LVar (new_lvar_name var), ValueEqual, e))
-            non_store_pure_assertions;
+          (* Bind the cycle breaker once, before rewriting its dependents. *)
+          let value = Expr.LVar (store_name var) in
+          SStore.put store var value;
+          Stack.push (Expr.BinOp (value, ValueEqual, e)) non_store_pure_assertions;
           Hashtbl.remove pvar_equalities var
         with _ ->
           let msg =
@@ -461,7 +464,7 @@ module Make (SPState : PState.S) = struct
       SS.iter
         (fun var ->
           if not (SStore.mem store var) then (
-            SStore.put store var (LVar (new_lvar_name var));
+            SStore.put store var (LVar (store_name var));
             ()))
         p_vars
     in
@@ -624,20 +627,21 @@ module Make (SPState : PState.S) = struct
                   normalisation."
                  pn)
         | Some pred_def ->
-            let params, _ = List.split pred_def.pred.pred_params in
-            let params = List.map (fun x -> Expr.PVar x) params in
-            let facts =
-              List.fold_left
-                (fun facts (param, le) ->
-                  List.map
-                    (fun fact ->
-                      Expr.subst_expr_for_expr ~to_subst:param ~subst_with:le
-                        fact)
-                    facts)
-                pred_def.pred.pred_facts (List.combine params les)
+            (* Instantiate facts simultaneously with the same normalized
+               arguments as the predicate. An actual may name a later formal. *)
+            let args = List.map fe les in
+            let bindings =
+              List.map2
+                (fun (name, _) arg -> (Expr.PVar name, arg))
+                pred_def.pred.pred_params args
             in
-            List.iter (fun fact -> PFS.extend pfs fact) facts;
-            Preds.extend preds (pn, List.map fe les))
+            let instantiate =
+              SESubst.subst_in_expr (SESubst.init bindings) ~partial:true
+            in
+            List.iter
+              (fun fact -> PFS.extend pfs (instantiate fact))
+              pred_def.pred.pred_facts;
+            Preds.extend preds (pn, args))
       pred_asrts;
 
     preds
@@ -771,7 +775,7 @@ module Make (SPState : PState.S) = struct
        subst ) *)
     (c_asrts'', subst', subst)
 
-  let produce_core_asrts
+  let produce_core_asrts ~on_loss
       (astate : SPState.t)
       (core_asrts : (string * Expr.t list * Expr.t list) list) : SPState.t list
       =
@@ -819,12 +823,15 @@ module Make (SPState : PState.S) = struct
          (fun current_states (a, ins, outs) ->
            let open Syntaxes.List in
            let* current_state = current_states in
-           SPState.produce current_state subst [ Asrt.CorePred (a, ins, outs) ]
-           |>
-           (* If some production fails, we ignore *)
-           List.filter_map (function
+           let results =
+             SPState.produce current_state subst [ Asrt.CorePred (a, ins, outs) ]
+           in
+           if results = [] then on_loss "Core assertion produced no states";
+           results
+           |> List.filter_map (function
              | Ok x -> Some x
              | Error msg ->
+                 on_loss "Core assertion production failed";
                  L.verbose (fun m ->
                      m
                        "One branch of produce GA failed for: %a!\n\
@@ -854,19 +861,24 @@ module Make (SPState : PState.S) = struct
               | _ -> false)
             subst_lvs
     in
-    List.map (fun (e, le) -> Expr.BinOp (e, Equal, le)) subst_lvs'
+    (* A substitution preserves the exact value, including NaN. Numeric
+       equality would make a binding to NaN contradict itself. *)
+    List.map (fun (e, le) -> Expr.BinOp (e, ValueEqual, le)) subst_lvs'
 
-  let normalise_a_bit (a : Asrt.t) =
+  let normalise_a_bit ~inputs (a : Asrt.t) =
     let a = Reduction.reduce_assertion a in
+    let is_input x = is_spec_var_name x || SS.mem x inputs in
     let subst = SESubst.init [] in
 
+    (* Numeric equality relates opposite signed zeros. Only value equality
+       justifies replacing one logical variable with the other. *)
     let find_spec_var_eqs (a : Asrt.atom) =
       match a with
-      | Pure (BinOp (LVar x, Equal, LVar y))
-        when is_spec_var_name x && not (is_spec_var_name y) ->
+      | Pure (BinOp (LVar x, ValueEqual, LVar y))
+        when is_input x && not (is_input y) ->
           SESubst.put subst (LVar y) (LVar x)
-      | Pure (BinOp (LVar x, Equal, LVar y))
-        when is_spec_var_name y && not (is_spec_var_name x) ->
+      | Pure (BinOp (LVar x, ValueEqual, LVar y))
+        when is_input y && not (is_input x) ->
           SESubst.put subst (LVar x) (LVar y)
       | _ -> ()
     in
@@ -875,10 +887,16 @@ module Make (SPState : PState.S) = struct
 
   (** Given an assertion creates a symbolic state and a substitution *)
   let normalise_assertion
+      ?(inputs = SS.empty)
+      ?(on_infeasible = fun _ -> ())
+      ?(on_loss = fun _ -> ())
       ~(pred_defs : MP.preds_tbl_t)
       ~(init_data : SPState.init_data)
       ?(pvars : SS.t option)
       (a : Asrt.t) : ((SPState.t * SESubst.t) list, string) result =
+    (* Parsed and linked assertions may already use internal names. Avoid
+       both named store aliases and numeric temporaries from the allocator. *)
+    LVar.with_reserved (SS.filter is_internal_lvar_name (Asrt.lvars a)) @@ fun () ->
     let falsePFs pfs = PFS.mem pfs Expr.false_ in
     normalisation_phase "original_domains" (List.length a) (fun () ->
     (if !Config.Verification.total then
@@ -896,8 +914,8 @@ module Make (SPState : PState.S) = struct
          state original));
     let a = List.filter (fun a -> Option.is_none (Asrt.as_definedness a)) a in
     let a = normalisation_phase "initial_reduction" (List.length a) (fun () ->
-      normalise_a_bit a) in
-    let svars = SS.filter is_spec_var_name (Asrt.lvars a) in
+      normalise_a_bit ~inputs a) in
+    let svars = SS.union inputs (SS.filter is_spec_var_name (Asrt.lvars a)) in
     L.verbose (fun m ->
         m "@[<v 2>Normalising assertion:@ %a@]@ svars: @[<h>%a@]" Asrt.pp a
           (Fmt.iter ~sep:Fmt.comma SS.iter Fmt.string)
@@ -941,6 +959,7 @@ module Make (SPState : PState.S) = struct
       if falsePFs pfs then (
         L.verbose (fun m ->
             m "WARNING: normalise_assertion: pure formulae false");
+        on_infeasible "Precondition reduces to false";
         Error "normalise_assertion: pure formulae false")
       else (
         L.verbose (fun m -> m "Here is the store: %a" SStore.pp store);
@@ -969,9 +988,13 @@ module Make (SPState : PState.S) = struct
         let astate = SPState.set_preds astate preds' in
         let astate = SPState.set_wands astate wands' in
         let open Syntaxes.List in
+        let produced = normalisation_phase "produce_core" (List.length c_asrts') (fun () ->
+            produce_core_asrts ~on_loss astate c_asrts') in
+        (* A satisfiable state that later vanishes is still evidence against
+           treating the original precondition as contradictory. *)
+        let feasible = ref false in
         let res =
-          let* astate = normalisation_phase "produce_core" (List.length c_asrts') (fun () ->
-            produce_core_asrts astate c_asrts') in
+          let* astate = produced in
 
           (* Step 8 -- Check if the symbolic state makes sense *)
           let mem_constraints = SPState.mem_constraints astate in
@@ -981,9 +1004,11 @@ module Make (SPState : PState.S) = struct
               (mem_constraints @ PFS.to_list pfs)
               gamma)
           then (
+            feasible := true;
             (* Step 9 -- Final simplifications - TO SIMPLIFY!!! *)
             let final_subst, states = normalisation_phase "final_simplification" (PFS.length pfs) (fun () ->
                 SPState.simplify ~matching:true astate) in
+            if states = [] then on_loss "Feasible precondition lost during simplification";
             let subst = exported_subst subst final_subst in
             let+ state = states in
             L.verbose (fun m ->
@@ -995,5 +1020,7 @@ module Make (SPState : PState.S) = struct
                 m "WARNING: normalise_assertion: returning None");
             [])
         in
+        if produced <> [] && not !feasible && not !Config.under_approximation then
+          on_infeasible "All precondition states checked unsatisfiable";
         Ok res)
 end
