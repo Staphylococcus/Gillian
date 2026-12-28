@@ -407,6 +407,14 @@ let primary_check_command_for_phase phase_selection =
   if phase_selection = 0 then phase_zero_primary_check_command
   else primary_check_command
 
+let rank_check_command =
+  Sexplib.Sexp.of_string "(check-sat-using (then simplify solve-eqs fpa2bv qfbv))"
+
+let rank_check_policy caller_kind phase_selection =
+  phase_selection = 3
+  && (caller_kind = "optional-entailment-numeric-piece"
+      || caller_kind = "optional-numeric-rank-case")
+
 let primary_check_command_text command = Sexplib.Sexp.to_string_mach command
 
 let primary_check (solver : Simple_smt.solver) command : Simple_smt.result =
@@ -2630,7 +2638,7 @@ let read_required_unknown_input path =
         "; Gillian first-optional UNKNOWN native-ast-v1 query=%s caller=%s raw_unknown=true timeout_ms=%s phase_selection=%d ocaml=%s word=%d payload=%s commands=%s%!"
         (fun q c t p v w d h -> q,v,w,d,h,
           optional_input_header ~caller_kind:c ~timeout_ms:t ~phase_selection:p q d h,
-          Some (t,p))
+          Some (c,t,p))
     else Scanf.sscanf header
       "; Gillian required-complete UNKNOWN native-ast-v1 query=%s ocaml=%s word=%d payload=%s commands=%s%!"
       (fun q v w p c -> q,v,w,p,c,required_input_header q p c,None) in
@@ -2669,7 +2677,7 @@ let read_required_unknown_input path =
   list 0 raw;
   let commands : sexp list = Obj.obj raw in
   if required_commands_digest commands <> commands_digest then invalid_arg "native input commands";
-  (match policy with None -> () | Some (timeout,phase) ->
+  (match policy with None -> () | Some (_,timeout,phase) ->
     let last_option name = List.find_map (function
       | Sexplib.Sexp.List [Sexplib.Sexp.Atom "set-option";
           Sexplib.Sexp.Atom key; Sexplib.Sexp.Atom value] when key = name -> Some value
@@ -2677,11 +2685,11 @@ let read_required_unknown_input path =
     if last_option ":timeout" <> Some timeout
        || last_option ":smt.phase_selection" <> Some (string_of_int phase)
     then invalid_arg "native input policy mismatch");
-  let expected_primary = match policy with
-    | Some (_,phase) -> primary_check_command_for_phase phase
-    | None -> primary_check_command in
-  (match List.rev commands with
-   | command :: _ when command = expected_primary -> ()
+  (match policy, List.rev commands with
+   | None, command :: _ when command = primary_check_command -> ()
+   | Some (caller,_,phase), command :: _
+     when command = primary_check_command_for_phase phase
+       || (rank_check_policy caller phase && command = rank_check_command) -> ()
    | _ -> invalid_arg "native input primary check");
   commands
 
@@ -2717,6 +2725,47 @@ let model_variables fs gamma =
         variables)
     names StringMap.empty
 
+let number_rank_atom gamma =
+  let rec number = function
+    | Expr.Lit (Num _) -> true
+    | LVar x -> Hashtbl.find_opt gamma x = Some Type.NumberType
+    | BinOp (a, (FPlus | FMinus), b) -> number a && number b
+    | _ -> false in
+  function
+    | Expr.UnOp (IsInt, e) -> number e
+    | BinOp (a, (Equal | ValueEqual | FLessThan | FLessThanEqual), b) ->
+        number a && number b
+    | _ -> false
+
+(* Only change search for a failed strict descent from M - p to
+   M - ((p + 1) + 1), allowing one exact alias for the new position.
+   Keep every original assertion, including both rounded additions. *)
+let two_step_rank_descent fs gamma =
+  let atom = number_rank_atom gamma in
+  let maximum = Expr.num 9007199254740991. in
+  let defined_by name value =
+    Expr.Set.mem (Expr.BinOp (name, ValueEqual, value)) fs
+  in
+  let decreases_from before = function
+    | Expr.BinOp (BinOp ((LVar _ as pos), FPlus, Lit (Num 1.)), FPlus, Lit (Num 1.)) ->
+        defined_by before (Expr.BinOp (maximum, FMinus, pos))
+    | _ -> false
+  in
+  let descent = function
+    | Expr.UnOp (Not, BinOp (BinOp (limit, FMinus, after), FLessThan, (LVar _ as before)))
+      when Expr.equal limit maximum ->
+        (match after with
+         | LVar _ ->
+             Expr.Set.exists (function
+               | Expr.BinOp (alias, ValueEqual, value) when Expr.equal alias after ->
+                   decreases_from before value
+               | _ -> false) fs
+         | _ -> decreases_from before after)
+    | _ -> false
+  in
+  Expr.Set.exists descent fs
+  && Expr.Set.for_all (function Expr.UnOp (Not, e) -> atom e | e -> atom e) fs
+
 let exec_sat'
     ~caller_kind
     ~timeout_ms
@@ -2726,7 +2775,12 @@ let exec_sat'
     (gamma : typenv) : model option =
   let cost = smt_cost_profile caller_kind in
   let () = ensure_solver_open () in
-  let primary_command = primary_check_command_for_phase phase_selection in
+  let primary_command =
+    if raw_unknown && rank_check_policy caller_kind phase_selection
+       && two_step_rank_descent fs gamma
+    then rank_check_command
+    else primary_check_command_for_phase phase_selection
+  in
   let primary_command_text = primary_check_command_text primary_command in
   let () =
     L.verbose (fun m ->
@@ -3814,16 +3868,7 @@ let with_checked_index_identities fs gamma =
    premises. Boolean case splitting and premise omission add no arithmetic law;
    every branch still needs native UNSAT with unchanged binary64 semantics. *)
 let number_rank_cases fs gamma =
-  let rec number = function
-    | Expr.Lit (Num _) -> true
-    | LVar x -> Hashtbl.find_opt gamma x = Some Type.NumberType
-    | BinOp (a, (FPlus | FMinus), b) -> number a && number b
-    | _ -> false in
-  let atom = function
-    | Expr.UnOp (IsInt, e) -> number e
-    | BinOp (a, (Equal | ValueEqual | FLessThan | FLessThanEqual), b) ->
-        number a && number b
-    | _ -> false in
+  let atom = number_rank_atom gamma in
   let rec difference = function
     | Expr.BinOp (_, FMinus, _) -> true
     | BinOp (a, _, b) -> difference a || difference b

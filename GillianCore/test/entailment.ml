@@ -811,6 +811,15 @@ let contained_goal () =
     "direct content goal retains its assumptions" true
     (entails content (bin Equal code (Expr.num 65.)))
 
+let rank_command =
+  Sexplib.Sexp.of_string "(check-sat-using (then simplify solve-eqs fpa2bv qfbv))"
+
+let check_rank_dispatch label expected f =
+  let result, commands = Smt.trace_commands f in
+  Alcotest.(check int) (label ^ " bit-vector checks") expected
+    (List.length (List.filter (( = ) rank_command) commands));
+  result
+
 let numeric_rank () =
   let run () =
     let position = Expr.LVar "#rank_pos" and len = Expr.LVar "#rank_len" in
@@ -847,24 +856,26 @@ let numeric_rank () =
         goals gamma
     in
     List.iter
-      (fun (name, after_position, facts) ->
+      (fun (name, after_position, facts, expected_checks) ->
         let rank = bin FMinus maximum after_position in
+        let goals =
+          [
+            Expr.UnOp (IsInt, rank);
+            bin FLessThanEqual (Expr.num 0.) rank;
+            bin FLessThan rank before;
+          ]
+        in
         Alcotest.(check bool)
           (name ^ " actual Number rank")
           true
-          (entails facts
-             [
-               Expr.UnOp (IsInt, rank);
-               bin FLessThanEqual (Expr.num 0.) rank;
-               bin FLessThan rank before;
-             ]);
+          (check_rank_dispatch name expected_checks (fun () -> entails facts goals));
         Alcotest.(check bool)
           (name ^ " wrong nondecreasing rank")
           false
           (entails facts [ bin FLessThanEqual before rank ]))
       [
-        ("one increment", next, base);
-        ("two increments", twice, bin FLessThan next len :: base);
+        ("one increment", next, base, 0);
+        ("two increments", twice, bin FLessThan next len :: base, 1);
       ]
   in
   let saved_dump = !Config.dump_smt in
@@ -4130,6 +4141,19 @@ let bounded_counter_witness () =
     (Option.is_none (Smt.check_sat wrong g))
 
 
+let rank_command_codec caller_kind expected =
+  let path = Filename.temp_file "rank-command-" ".input" in
+  Sys.remove path;
+  Fun.protect ~finally:(fun () -> if Sys.file_exists path then Sys.remove path)
+    (fun () ->
+      let save = Smt.first_optional_unknown_saver () in
+      Alcotest.(check bool) "save optional command" true
+        (save path ~caller_kind ~query:"query_1.smt2" ~timeout_ms:"5000"
+           ~phase_selection:3 ~primary_command:rank_command [] []);
+      Alcotest.(check bool) ("rank command replay policy for " ^ caller_kind) expected
+        (try List.mem rank_command (Smt.read_required_unknown_input path)
+         with Invalid_argument _ -> false))
+
 let rank_case_split () =
   let facts = parse_gil_set [
     "(! (56319. < u16-code(#s, (num_to_int #lvar_434))))";
@@ -4224,7 +4248,8 @@ let rank_case_split () =
   Config.dump_smt := true;
   Fun.protect ~finally:(fun () -> Config.dump_smt := saved_dump) (fun () ->
     Alcotest.(check bool) "captured rank failure is impossible" true
-      (Option.is_none (Smt.check_sat facts g));
+      (Option.is_none (check_rank_dispatch "aliased rank" 1
+         (fun () -> Smt.check_sat facts g)));
     List.iteri (fun index branch ->
       let prefix = Fmt.str "GIL query:\nFS: %a\nGAMMA: "
         (Fmt.iter ~sep:Fmt.comma Expr.Set.iter Expr.pp) branch in
@@ -4243,11 +4268,18 @@ let rank_case_split () =
   Alcotest.(check bool) "captured maximum bound is original" true
     (Expr.Set.mem bound facts);
   let weak_cases = List.map (Expr.Set.remove bound) cases in
+  let descent = List.nth weak_cases 2 in
+  Alcotest.(check bool) "optional rank proof needs the maximum bound" false
+    (check_rank_dispatch "unbounded rank" 1 (fun () ->
+       Smt.proves_unsat ~caller_kind:"optional-numeric-rank-case" descent g));
   Alcotest.(check bool) "missing maximum cannot prove all rank cases" false
     (List.for_all (fun branch -> Smt.proves_unsat branch g) weak_cases);
-  let descent = List.nth weak_cases 2 in
   Alcotest.(check bool) "missing maximum has native binary64 counterexample" true
-    (Option.is_some (Smt.exec_sat descent g))
+    (Option.is_some (check_rank_dispatch "required rank" 0 (fun () ->
+       Smt.exec_sat descent g)));
+  rank_command_codec "optional-numeric-rank-case" true;
+  rank_command_codec "optional-entailment-numeric-piece" true;
+  rank_command_codec "optional-unsat" false
 
 let list_prefix_restore () =
   let facts = parse_gil_set [
