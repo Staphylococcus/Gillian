@@ -187,7 +187,7 @@ struct
       (t option * (Asrt.t located * Asrt.t located list
         * Spec.verifier_scope_binding option) option) list =
     let kind = if Option.is_none flag then Total_cases.Lemma else Procedure in
-    (* Fix the same inputs during normalization, post reduction and matching.
+    (* Keep the same inputs fixed during normalization and matching.
        Predicate locals introduced by expansion are not caller inputs. *)
     let inputs =
       match cases with
@@ -291,7 +291,7 @@ struct
         List.filter_map
           (fun (p, loc) ->
             let substituted = SSubst.substitute_asrt subst ~partial:true p in
-            let reduced = Reduction.reduce_assertion ~protected:inputs substituted in
+            let reduced = Reduction.reduce_assertion substituted in
             if Simplifications.admissible_assertion reduced then
               Some (reduced, loc)
             else None)

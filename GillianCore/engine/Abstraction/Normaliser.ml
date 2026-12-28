@@ -866,7 +866,7 @@ module Make (SPState : PState.S) = struct
     List.map (fun (e, le) -> Expr.BinOp (e, ValueEqual, le)) subst_lvs'
 
   let normalise_a_bit ~inputs (a : Asrt.t) =
-    let a = Reduction.reduce_assertion ~protected:inputs a in
+    let a = Reduction.reduce_assertion a in
     let is_input x = is_spec_var_name x || SS.mem x inputs in
     let subst = SESubst.init [] in
 

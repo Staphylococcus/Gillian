@@ -994,15 +994,17 @@ spec answer(y)
 proc answer(y) { ret := 0i; return };
 |}
 
-let signed_zero_precondition () =
+let signed_zero_precondition reverse () =
   expect_second_failure
-    {|
-pure pred P(x : Num) : types(#z : Num) * (x == #z) * (not (x v== #z));
+    (Fmt.str
+       {|
+pure pred P(x : Num) : types(#z : Num) * (%s) * (not (x v== #z));
 spec answer(y)
 [[ (y == 0i) ]] [[ (ret == 0i) ]] normal;
 [[ (y v== #a) * types(#a : Num) * P(#a) ]] [[ (ret == 1i) ]] normal
 proc answer(y) { ret := 0i; return };
 |}
+       (if reverse then "#z == x" else "x == #z"))
 
 let scoped_names () =
   let open Containers in
@@ -1224,10 +1226,37 @@ proc answer(y) { ret := y; return };
   | _ ->
       Alcotest.fail "unfolding forgot the input of an unused predicate argument"
 
+let boolean_input ~unfold ~constrained () =
+  with_total [ "answer" ] @@ fun () ->
+  let slots, result =
+    run ~unfold
+      (program
+         (Fmt.str
+            {|
+spec answer(y)
+[[ (y v== #lvar_0) * types(#lvar_0 : Bool) %s ]]
+[[ (#lvar_0 == true) * (#lvar_0 == (1i == 1i)) ]] normal
+proc answer(y) { ret := 0i; return };
+|}
+            (if constrained then "* (#lvar_0 == true)" else "")))
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Unproved _ ], Error (AnalysisFailures _) when not constrained -> ()
+  | [ Proved ], Ok () when constrained -> ()
+  | _ -> Alcotest.fail "boolean simplification dropped an input constraint"
+
 let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ( "unfolded local on left of numeric equality",
+        signed_zero_precondition true );
+      ( "boolean input remains arbitrary",
+        boolean_input ~unfold:true ~constrained:false );
+      ( "folded boolean input remains arbitrary",
+        boolean_input ~unfold:false ~constrained:false );
+      ( "known true input proves redundant post",
+        boolean_input ~unfold:true ~constrained:true );
       ("all expansions share the original input", expanded_inputs);
       ("unused predicate argument stays fixed", unused_predicate_input);
       ( "invalid identity blocks caller",
@@ -1264,7 +1293,8 @@ let tests =
       ("store name control", distinct_store_variable "#j");
       ("restore allocated names after interruption", scoped_names);
       ("predicate unfolding avoids an input name", unfolding_avoids_input);
-      ("unfolding preserves opposite signed zeros", signed_zero_precondition);
+      ( "unfolding preserves opposite signed zeros",
+        signed_zero_precondition false );
       ("cycle breaker avoids an input name", cyclic_store_variable);
       ("recursive lemma support", recursive_lemma);
       ("logical sibling after unsupported command", mixed_lemma);

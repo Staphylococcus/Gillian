@@ -583,12 +583,7 @@ let unfold_spec
         (concat_map_fst @@ auto_unfold preds rec_info)
         sspec.ss_posts
     in
-    (* A post can constrain an input even when its spelling looks internal. *)
-    let protected =
-      if !Config.Verification.total then Asrt.lvars (fst sspec.ss_pre)
-      else SS.empty
-    in
-    let posts = List.map (map_fst (Reduction.reduce_assertion ~protected)) posts in
+    let posts = List.map (map_fst Reduction.reduce_assertion) posts in
     L.verbose (fun fmt -> fmt "Post admissibility: %s" spec.spec_name);
     L.tmi (fun fmt ->
         fmt "@[<hov 2>Testing admissibility for assertions:@.%a@]"

@@ -3899,12 +3899,10 @@ let reduce_assertion_loop
      L.(tmi (fun m -> m "Reduce_assertion: %a -> %a" Asrt.pp a Asrt.pp result)));
   result
 
-let extract_lvar_equalities ~protected : Asrt.t -> (string * Expr.t) list =
+let extract_lvar_equalities : Asrt.t -> (string * Expr.t) list =
   List.filter_map @@ function
   | Asrt.Pure (BinOp (LVar x, Equal, v) | BinOp (v, Equal, LVar x)) ->
-      if Names.is_lvar_name x && not (Names.is_spec_var_name x)
-         && not (SS.mem x protected)
-      then Some (x, v)
+      if Names.is_lvar_name x && not (Names.is_spec_var_name x) then Some (x, v)
       else None
   | _ -> None
 
@@ -3969,17 +3967,20 @@ let clean_double_equalities (a : Asrt.t) : Asrt.t =
   pures @ non_pures
 
 let reduce_assertion
-    ?(protected = SS.empty)
     ?(matching = false)
     ?(pfs = PFS.init ())
     ?(gamma = Type_env.init ())
     (a : Asrt.t) : Asrt.t =
   let a = reduce_types a in
-  let a = clean_double_equalities a in
+  (* In total proofs, a Boolean equality can constrain an input. Numeric
+     equality is also too weak for substitution (opposite signed zeros).
+     Leave these constraints to typed simplification and matching. *)
+  let total = !Config.Verification.total in
+  let a = if total then a else clean_double_equalities a in
 
   let rec loop (a : Asrt.t) =
     let a' = reduce_assertion_loop matching pfs gamma a in
-    let equalities = extract_lvar_equalities ~protected a' in
+    let equalities = if total then [] else extract_lvar_equalities a' in
     let a' =
       List.fold_left
         (fun a (v, x) ->
