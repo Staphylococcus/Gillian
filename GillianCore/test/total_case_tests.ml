@@ -1374,6 +1374,20 @@ let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ( "negated exact comparison can require the original arithmetic witness",
+        check_call
+          {|
+spec answer() [[ emp ]] [[ (ret == #x) * (0.0 == -0.0 - #x) * (not (#x v== 0.0)) ]] normal
+proc answer() { ret := 0.0; return };
+|}
+          `Valid );
+      ( "every candidate must satisfy the negated comparison",
+        check_call
+          {|
+spec answer() [[ emp ]] [[ (ret == #x) * (0.0 == -0.0 - #x) * (not (#x v== 0.0)) * (not (#x v== -0.0)) ]] normal
+proc answer() { ret := 0.0; return };
+|}
+          `Wrong );
       ( "exact arithmetic through an alias",
         check_call
           {|

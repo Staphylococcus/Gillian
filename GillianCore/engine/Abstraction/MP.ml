@@ -761,44 +761,27 @@ let prepare_atoms kb a =
 
 let s_init ~preds kb a = s_init_atoms ~preds kb (prepare_atoms kb a)
 
-(* Numeric equality leaves the sign of zero open. If an exact constraint
-   mentions a witness learnt from ==, also try learning from that constraint
-   first. Each plan checks every atom, with a separate substitution. *)
+(* A numeric binding can choose the wrong sign of zero. Keep the previous
+   exact-first plan as an alternative even if the distinguishing constraint
+   is indirect or negated. Both plans check every atom. *)
 let case_plans ~preds kb a =
   let atoms = prepare_atoms kb a in
   let primary = s_init_atoms ~preds kb atoms in
+  let learns_witness = function
+    | Asrt.Pure _, _ :: _ -> true
+    | _ -> false
+  in
   match primary with
-  | Ok steps when !Config.Verification.total ->
-      let numeric =
-        List.fold_left
-          (fun vars -> function
-            | Asrt.Pure (BinOp (_, Equal, _)), outs ->
-                List.fold_left
-                  (fun vars -> function
-                    | Expr.LVar x, _ -> SS.add x vars
-                    | _ -> vars)
-                  vars outs
-            | _ -> vars)
-          SS.empty steps
+  | Ok steps when !Config.Verification.total && List.exists learns_witness steps ->
+      let exact, rest =
+        List.partition
+          (function Asrt.Pure (BinOp (_, ValueEqual, _)) -> true | _ -> false)
+          atoms
       in
-      let competing = function
-        | Asrt.Pure (BinOp (_, ValueEqual, _) as f) ->
-            not (SS.is_empty (SS.inter numeric (Expr.lvars f)))
-        | _ -> false
-      in
-      if SS.is_empty numeric || not (List.exists competing atoms) then [ primary ]
-      else
-        (* Aliases can connect the numeric witness to an exact constraint
-           that never names it directly. Keep the whole exact-first order. *)
-        let exact, rest =
-          List.partition
-            (function Asrt.Pure (BinOp (_, ValueEqual, _)) -> true | _ -> false)
-            atoms
-        in
-        (match plan_atoms ~prefer_direct:false ~preds kb (exact @ rest) with
-        | Ok other when not (List.equal equal_step steps other) ->
-            [ primary; Ok other ]
-        | _ -> [ primary ])
+      (match plan_atoms ~prefer_direct:false ~preds kb (exact @ rest) with
+      | Ok other when not (List.equal equal_step steps other) ->
+          [ primary; Ok other ]
+      | _ -> [ primary ])
   | _ -> [ primary ]
 
 let of_step_list ?post ?label (steps : step list) : t =

@@ -72,9 +72,10 @@ opposite signed zeros and rejects NaN even when comparing it to itself.
 When both equalities can bind a witness, the matcher tries the exact
 binding first and checks the numeric constraint against that value.
 The matcher prefers a direct binding over solving an arithmetic expression
-backwards, since floating-point operations can round. If numeric equality
-leaves the sign of zero open, the matcher can also try the exact constraint
-first, including exact constraints on aliases. Both plans check every
+backwards, since floating-point operations can round. It also retains the
+previous order, which tries exact constraints first, when that order yields
+a different plan. This can recover the other sign of zero even when an
+alias or a negated comparison distinguishes it. Both plans check every
 assertion. The matcher tries these two orders for the whole case and can
 miss a solution when independent witnesses need different orders.
 
