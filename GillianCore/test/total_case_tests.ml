@@ -1328,6 +1328,15 @@ let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ( "unused label witness cannot capture a helper argument",
+        check_call ~procs:[ "answer"; "helper" ]
+          {|
+spec helper(y) <chosen: #lvar_y> [[ emp ]] [[ (ret == 0i) ]] normal
+proc helper(y) { ret := 0i; return };
+spec answer() [[ emp ]] [[ (ret == 0i) ]] normal
+proc answer() { ret := "helper"(1i) use_subst [chosen - #lvar_y: 0i]; return };
+|}
+          `Valid );
       ( "lemma output cannot change an input or its caller",
         lemma_output "#lvar_0" "0i" `Unsupported );
       ("fresh lemma output", lemma_output "#fresh" "y" `Valid);

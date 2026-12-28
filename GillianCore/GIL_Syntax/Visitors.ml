@@ -41,6 +41,19 @@ class ['s] internal_lvars =
       List.iter (fun (x, _) -> self#reserve x) binders;
       super#visit_ForAll env binders body
 
+    method! visit_single_spec env spec =
+      Option.iter
+        (fun (_, names) -> List.iter self#reserve names)
+        spec.TypeDef__.ss_label;
+      super#visit_single_spec env spec
+
+    method! visit_function_call env call =
+      Option.iter
+        (fun (_, bindings) ->
+          List.iter (fun (name, _) -> self#reserve name) bindings)
+        call.TypeDef__.bindings;
+      super#visit_function_call env call
+
     method! visit_slcmd env cmd =
       (match cmd with
       | ApplyLem (_, _, targets) | SepAssert (_, targets) ->
