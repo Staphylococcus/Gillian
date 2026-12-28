@@ -674,7 +674,7 @@ let simplify_asrts ?(sorted = true) a =
     let overlapping = List.sort_uniq Asrt.compare_atom overlapping in
     List.sort Asrt.prioritise (separating @ overlapping)
 
-let s_init_atoms ~preds kb atoms =
+let plan_atoms ~prefer_direct ~preds kb atoms =
   let step_of_atom ~kb atom =
     (* Explicit core inputs cannot be supplied by learning its outputs. Defer
        that work until at least one original input alternative is available;
@@ -711,7 +711,7 @@ let s_init_atoms ~preds kb atoms =
       | _ -> None
     in
     match List_utils.pop_map (step_of_atom ~kb) rest with
-    | Some ((Asrt.Pure _, _ :: _), _) as first when !Config.Verification.total -> (
+    | Some ((Asrt.Pure _, _ :: _), _) as first when prefer_direct -> (
         match List_utils.pop_map (direct ValueEqual) rest with
         | Some _ as exact -> exact
         | None -> (
@@ -743,8 +743,10 @@ let s_init_atoms ~preds kb atoms =
   in
   search [] kb atoms
 
-let s_init ~(preds : (string, int list) Hashtbl.t) (kb : KB.t) (a : Asrt.t) :
-    (step list, Asrt.t) result =
+let s_init_atoms ~preds kb atoms =
+  plan_atoms ~prefer_direct:!Config.Verification.total ~preds kb atoms
+
+let prepare_atoms kb a =
   L.verbose (fun m -> m "Entering s-init on: %a\n\nKB: %a\n" Asrt.pp a kb_pp kb);
   let a =
     if !Config.Verification.total then
@@ -755,8 +757,43 @@ let s_init ~(preds : (string, int list) Hashtbl.t) (kb : KB.t) (a : Asrt.t) :
         a
     else a
   in
-  let atoms = simplify_asrts a in
-  s_init_atoms ~preds kb atoms
+  simplify_asrts a
+
+let s_init ~preds kb a = s_init_atoms ~preds kb (prepare_atoms kb a)
+
+(* Numeric equality leaves the sign of zero open. If an exact constraint
+   mentions a witness learnt from ==, also try learning from that constraint
+   first. Each plan checks every atom, with a separate substitution. *)
+let case_plans ~preds kb a =
+  let atoms = prepare_atoms kb a in
+  let primary = s_init_atoms ~preds kb atoms in
+  match primary with
+  | Ok steps when !Config.Verification.total ->
+      let numeric =
+        List.fold_left
+          (fun vars -> function
+            | Asrt.Pure (BinOp (_, Equal, _)), outs ->
+                List.fold_left
+                  (fun vars -> function
+                    | Expr.LVar x, _ -> SS.add x vars
+                    | _ -> vars)
+                  vars outs
+            | _ -> vars)
+          SS.empty steps
+      in
+      let competing = function
+        | Asrt.Pure (BinOp (_, ValueEqual, _) as f) ->
+            not (SS.is_empty (SS.inter numeric (Expr.lvars f)))
+        | _ -> false
+      in
+      if SS.is_empty numeric || not (List.exists competing atoms) then [ primary ]
+      else
+        let exact, rest = List.partition competing atoms in
+        (match plan_atoms ~prefer_direct:false ~preds kb (exact @ rest) with
+        | Ok other when not (List.equal equal_step steps other) ->
+            [ primary; Ok other ]
+        | _ -> [ primary ])
+  | _ -> [ primary ]
 
 let of_step_list ?post ?label (steps : step list) : t =
   let rec consume_steps = function
@@ -829,7 +866,7 @@ let init
   in
 
   let mps =
-    List.map
+    List.concat_map
       (fun (asrt, (lab, posts)) ->
         let existentials =
           Option.fold
@@ -843,7 +880,8 @@ let init
         L.verbose (fun m -> m "Known matchables: %a\n" kb_pp known_matchables);
         L.verbose (fun m -> m "Existentials: %a\n" kb_pp existentials);
         let known_matchables = KB.union known_matchables existentials in
-        (s_init ~preds known_matchables asrt, lab, posts))
+        case_plans ~preds known_matchables asrt
+        |> List.map (fun plan -> (plan, lab, posts)))
       asrts_posts
   in
   let successes, errors =

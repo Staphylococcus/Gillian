@@ -72,10 +72,14 @@ opposite signed zeros and rejects NaN even when comparing it to itself.
 When both equalities can bind a witness, the matcher tries the exact
 binding first and checks the numeric constraint against that value.
 The matcher prefers a direct binding over solving an arithmetic expression
-backwards, since floating-point operations can round. If a proof command
-supplies a new postcondition variable, the verifier updates the matching
-plan so that exact aliases also use that value. For example, a witness of `-0.0`
-matches a return value of `+0.0` under `==` and fails under `v==`.
+backwards, since floating-point operations can round. If numeric equality
+leaves the sign of zero open, the matcher can also try the exact constraint
+first. Both plans check every assertion.
+
+When a proof command supplies a witness, the verifier updates the existing
+postcondition plan so exact aliases can use that value. For example, a
+witness of `-0.0` matches a return value of `+0.0` under `==` and fails under
+`v==`. Preparation still requires an initial plan before the body runs.
 
 The normalizer distinguishes an unsatisfiable state from a feasible state
 that disappears during memory substitution. An empty expansion, failed

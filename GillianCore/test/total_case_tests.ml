@@ -1374,6 +1374,14 @@ let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ( "arithmetic determines the zero sign",
+        witness "ret == #w" "-0.0 - #w v== 0.0" `Valid );
+      ( "reversed arithmetic determines the zero sign",
+        witness "ret == #w" "0.0 v== -0.0 - #w" `Valid );
+      ( "both sign choices must respect exact constraints",
+        witness "ret v== #w" "0.0 v== -0.0 - #w" `Wrong );
+      ( "both choices must check the return value",
+        witness "ret == #w" "1.0 v== -0.0 - #w" `Wrong );
       ( "direct witness before floating inverse",
         rounded_witness "#x + 1.0 v== 1.1" `Valid );
       ( "direct witness before reversed floating inverse",
