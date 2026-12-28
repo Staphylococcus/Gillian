@@ -2261,7 +2261,14 @@ struct
     let states =
       match get_cmd prog cs i with
       | _, (_, LAction _) ->
-          Total_cases.branch prog.current_check (fun () -> simplify state)
+          Total_cases.branch prog.current_check (fun () ->
+              let states = simplify state in
+              if states = [] then
+                Total_cases.record prog.current_check
+                  (Incomplete
+                     (OperationError
+                        "State lost during simplification before a memory action"));
+              states)
       | _ -> [ state ]
     in
     List.concat_map

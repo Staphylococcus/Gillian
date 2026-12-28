@@ -46,16 +46,20 @@ slot. An interrupted run supplies no proof, even for an earlier successful slot.
 
 The normalizer substitutes predicate arguments simultaneously. For example,
 in a call `P(y, true)` to `P(x : Int, y : Bool)`, the integer constraint
-applies to the caller's `y`. Before unfolding predicates, the verifier
-reserves internal logical names from the linked program so fresh variables
-cannot capture them. When replacing one logical variable with another, the
-normalizer requires exact value equality (`v==`). Numeric equality (`==`)
-allows opposite signed zeros.
+applies to the caller's `y`. The parser gives each `_` a distinct name
+that avoids explicit names, even those later in the input. Before unfolding
+predicates, the verifier reserves both explicit names and the implicit
+logical bindings of lemma parameters.
+
+The normalizer uses exact value equality (`v==`) to substitute logical
+variables and restore their bindings. Numeric equality (`==`) allows
+opposite signed zeros and rejects NaN even when comparing it to itself.
 
 The normalizer distinguishes an unsatisfiable state from a feasible state
 that disappears during memory substitution. An empty expansion, failed
-resource production, or an empty result from final simplification or
-postcondition matching cannot establish a proof. In total mode the matcher
+resource production, or an empty result from simplification before a
+memory action, final simplification, or postcondition matching cannot
+establish a proof. In total mode the matcher
 can exhaust its alternatives without producing a match or a diagnostic.
 The verifier treats that result as inconclusive. The same rule covers a
 procedure or lemma with no completed outcomes, an unresolved required solver

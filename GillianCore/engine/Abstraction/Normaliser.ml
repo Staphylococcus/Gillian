@@ -861,7 +861,9 @@ module Make (SPState : PState.S) = struct
               | _ -> false)
             subst_lvs
     in
-    List.map (fun (e, le) -> Expr.BinOp (e, Equal, le)) subst_lvs'
+    (* A substitution preserves the exact value, including NaN. Numeric
+       equality would make a binding to NaN contradict itself. *)
+    List.map (fun (e, le) -> Expr.BinOp (e, ValueEqual, le)) subst_lvs'
 
   let normalise_a_bit (a : Asrt.t) =
     let a = Reduction.reduce_assertion a in

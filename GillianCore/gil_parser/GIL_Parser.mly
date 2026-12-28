@@ -24,6 +24,45 @@ let get_loc startpos endpos : Location.t =
     loc_source = startpos.pos_fname;
   }
 
+(* '?' cannot occur in a GIL logical name. Keep each wildcard distinct
+   until we have seen even the names that follow it in the source. *)
+let wildcard_suffix = "?"
+
+let resolve_wildcards names visit input =
+  let wildcards = SS.filter (String.ends_with ~suffix:wildcard_suffix) names in
+  if SS.is_empty wildcards then input
+  else
+    LVar.with_reserved names @@ fun () ->
+    let bindings = Hashtbl.create (SS.cardinal wildcards) in
+    SS.iter
+      (fun x ->
+        let proposed = String.sub x 0 (String.length x - String.length wildcard_suffix) in
+        let name = if LVar.is_reserved proposed then LVar.alloc () else proposed in
+        Hashtbl.add bindings x (Expr.LVar name))
+      wildcards;
+    let rename =
+      object
+        inherit [_] Visitors.endo
+        method! visit_LVar () original x =
+          Option.value (Hashtbl.find_opt bindings x) ~default:original
+      end
+    in
+    visit rename input
+
+let resolve_program prog =
+  resolve_wildcards (Prog.internal_lvars prog)
+    (fun rename (prog : (Annot.t, string) Prog.t) ->
+      let map table f = Hashtbl.filter_map_inplace (fun _ x -> Some (f () x)) table in
+      map prog.procs rename#visit_proc;
+      map prog.preds rename#visit_pred;
+      map prog.lemmas rename#visit_lemma;
+      map prog.only_specs rename#visit_spec;
+      map prog.bi_specs rename#visit_bispec;
+      map prog.macros rename#visit_macro;
+      map prog.funcs rename#visit_func;
+      prog)
+    prog
+
 let normalised_lvar_r = Str.regexp "##NORMALISED_LVAR"
 %}
 
@@ -441,7 +480,7 @@ atomic_expr_target:
     { e }
 (* Ignore variable *)
   | UNDERSCORE
-    { Expr.LVar (LVar.alloc ()) }
+    { Expr.LVar (LVar.alloc () ^ wildcard_suffix) }
   | EXISTS; vars = separated_nonempty_list(COMMA, lvar_type_target); DOT; e = expr_target
     { Expr.Exists (vars, e) }
   | LFORALL; vars = separated_nonempty_list(COMMA, lvar_type_target); DOT; e = expr_target
@@ -589,7 +628,10 @@ expr_target:
 ;
 
 top_level_expr_target:
-  e = expr_target; EOF { e }
+  e = expr_target; EOF
+  { let collect = new Visitors.internal_lvars in
+    collect#visit_expr () e;
+    resolve_wildcards collect#names (fun v -> v#visit_expr ()) e }
 ;
 
 var_and_le_target:
@@ -615,7 +657,7 @@ gmain_target:
     {
       internal_file := Option.is_some internal;
       let init_data = Option.value init_data ~default:`Null in
-      (Prog.update_imports g_prog imports, init_data);
+      (Prog.update_imports (resolve_program g_prog) imports, init_data);
     }
 ;
 
@@ -865,7 +907,10 @@ g_sspec_target:
 ;
 
 top_level_g_assertion_target:
-  a = g_assertion_target; EOF { a }
+  a = g_assertion_target; EOF
+  { let collect = new Visitors.internal_lvars in
+    collect#visit_assertion () a;
+    resolve_wildcards collect#names (fun v -> v#visit_assertion ()) a }
 
 predicate_call:
   name = proc_name; LBRACE;

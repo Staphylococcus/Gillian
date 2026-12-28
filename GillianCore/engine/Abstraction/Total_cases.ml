@@ -44,28 +44,6 @@ let expansion slot = { slot; generated = [||] }
 type target = { original : slot array; mutable expanded : expansion array }
 type t = { targets : (kind * string, target) Hashtbl.t; reserved : SS.t }
 
-(* Predicate unfolding freshens local variables before the normalizer sees
-   a case. Reserve the linked input's internal names across both phases. *)
-let input_names (prog : ('a, int) Prog.t) =
-  let names = ref SS.empty in
-  let collect =
-    object
-      inherit [_] Visitors.iter
-
-      method! visit_LVar () x =
-        if String.starts_with ~prefix:Names.lvar_prefix x then
-          names := SS.add x !names
-    end
-  in
-  let visit table f = Hashtbl.iter (fun _ x -> f () x) table in
-  visit prog.procs collect#visit_proc;
-  visit prog.preds collect#visit_pred;
-  visit prog.lemmas collect#visit_lemma;
-  visit prog.only_specs collect#visit_spec;
-  visit prog.bi_specs collect#visit_bispec;
-  visit prog.macros collect#visit_macro;
-  !names
-
 let with_input_names cases f =
   match cases with
   | None -> f ()
@@ -133,7 +111,7 @@ let create prog : t =
       add Lemma name
         (List.map (fun _ -> Option.is_none lemma.lemma_proof) lemma.lemma_specs))
     lemmas;
-  { targets; reserved = input_names prog }
+  { targets; reserved = Prog.internal_lvars prog }
 
 let slots (t : t) =
   Hashtbl.fold

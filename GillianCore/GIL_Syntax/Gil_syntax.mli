@@ -1136,6 +1136,9 @@ module Prog : sig
         (** Table used for Phi-assignment *)
   }
 
+  (** Internal logical names, including implicit lemma parameter bindings. *)
+  val internal_lvars : ('a, 'b) t -> Containers.SS.t
+
   (** Makes a full program *)
   val make :
     imports:(string * bool) list ->
@@ -2956,6 +2959,11 @@ module Visitors : sig
     method visit_typ : 'c -> Type.t -> unit
     method private visit_unit : 'env. 'env -> unit -> unit
     method visit_unop : 'c -> UnOp.t -> unit
+  end
+
+  class ['s] internal_lvars : object ('s)
+    inherit ['s] iter
+    method names : Containers.SS.t
   end
 
   module Utils : sig

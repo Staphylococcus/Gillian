@@ -7,6 +7,7 @@ module Parser = Gil_parsing.Make (Annot.Basic)
 module Memory = struct
   include Engine.SMemory.Dummy
 
+  let is_action_total action arity = action = "probe" && arity = 0
   let mem_constraints _ = []
   let get_print_info variables _ = (variables, Containers.SS.empty)
 
@@ -44,12 +45,16 @@ module PState = struct
         Option.iter (fun (n, event) -> fault := Some (n - 1, event)) f;
         matches ?on_model state subst mp kind
 
-  let simplification_fault : [ `Normalization | `Final | `Budget ] option ref =
+  let simplification_fault :
+      [ `Normalization | `Final | `Budget | `Action ] option ref =
     ref None
 
   let simplify ?save ?kill_new_lvars ?matching state =
     let subst, states = simplify ?save ?kill_new_lvars ?matching state in
     match (!simplification_fault, matching) with
+    | Some `Action, _ when save = Some true && kill_new_lvars = Some true ->
+        simplification_fault := None;
+        (subst, [])
     | Some `Budget, Some true ->
         simplification_fault := None;
         raise Smt.SMT_unknown
@@ -1016,10 +1021,117 @@ let scoped_names () =
       check inner false);
   check outer false
 
+let wildcard before () =
+  LVar.reset ();
+  let named = "(y == #lvar_0) * types(#lvar_0 : Int) * (#lvar_0 == 1i)" in
+  let anonymous = "(_ == 0i) * (_ == 2i)" in
+  let left, right = if before then (anonymous, named) else (named, anonymous) in
+  expect_second_failure
+    (Fmt.str
+       {|
+spec answer(y)
+[[ (y == 0i) ]] [[ (ret == 0i) ]] normal;
+[[ %s * %s ]] [[ (ret == 1i) ]] normal
+proc answer(y) { ret := 0i; return };
+|}
+       left right)
+
+let vanished_before_action reverse fails () =
+  with_total [ "answer" ] @@ fun () ->
+  PState.simplification_fault := Some `Action;
+  let slots, result =
+    run
+      (program
+         (Fmt.str
+            {|
+spec answer(n)
+[[ (n == #n) * types(#n : Int) ]] [[ (ret == 0i) ]] normal
+proc answer(n) {
+ goto [n i> 0i] %s;
+ left: tmp := [probe](); ret := 1i; return;
+ right: ret := %di; return
+};
+|}
+            (if reverse then "right left" else "left right")
+            (if fails then 1 else 0)))
+  in
+  Alcotest.(check bool)
+    "reached action" true
+    (Option.is_none !PState.simplification_fault);
+  match (List.map Cases.verdict slots, result) with
+  | [ Unknown reason ], Error (OperationError _)
+    when (not fails) && reason <> "" -> ()
+  | [ Unproved _ ], Error _ when fails -> ()
+  | _ -> Alcotest.fail "pre-action simplification hid a feasible path"
+
+let nan_substitution pre () =
+  expect_second_failure
+    (Fmt.str
+       {|
+pure pred P(x : Num) : types(#z : Num) * (#z v== nan);
+spec answer(y)
+[[ (y == 0i) ]] [[ (ret == 0i) ]] normal;
+[[ %s ]] [[ (ret == 1i) ]] normal
+proc answer(y) { ret := 0i; return };
+|}
+       pre)
+
+let unfolding_avoids_lemma_param () =
+  LVar.reset ();
+  with_total ~lemmas:[ "L" ] [ "answer" ] @@ fun () ->
+  let slots, result =
+    run
+      (program
+         ({|
+pure pred P(x : Int, y : Int) :
+  types(#z : Int) * (#z == 0i) * (x == 0i) * (y == 0i),
+  types(#z : Int) * (#z == 0i) * (x == 1i) * (y == 1i);
+lemma L(lvar_0)
+[[ P(lvar_0,#a) ]] [[ (#a == 0i) ]] [* *]
+|}
+        ^ answer))
+  in
+  match (List.map Cases.verdict slots, result) with
+  | [ Proved; Unproved _ ], Error (AnalysisFailures _) -> ()
+  | _, Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+  | _ -> Alcotest.fail "predicate local captured the implicit lemma binding"
+
+let wildcard_expression () =
+  LVar.reset ();
+  let expression text =
+    Result.get_ok
+      (Parser.parse_expression (Lexing.from_string ~with_positions:false text))
+  in
+  (match expression "{{ _, #lvar_0, _ }}" with
+  | EList [ LVar x; LVar "#lvar_0"; LVar y ] ->
+      Alcotest.(check bool)
+        "unique wildcard names" true
+        (x <> y && x <> "#lvar_0" && y <> "#lvar_0")
+  | _ -> Alcotest.fail "expected three logical variables");
+  LVar.reset ();
+  match expression "(exists #lvar_0 : Int. (_ == 1i))" with
+  | Exists (_, BinOp (LVar x, Equal, _)) ->
+      Alcotest.(check bool)
+        "avoid capturing an anonymous input" true (x <> "#lvar_0")
+  | _ -> Alcotest.fail "expected quantified expression"
+
 let tests =
   List.map
     (fun (name, f) -> Alcotest.test_case name `Quick f)
     [
+      ("anonymous variables without source positions", wildcard_expression);
+      ("wildcards after an explicit name", wildcard false);
+      ("wildcards before an explicit name", wildcard true);
+      ("empty action simplification first", vanished_before_action false false);
+      ("empty action simplification last", vanished_before_action true false);
+      ( "empty action simplification alongside failure",
+        vanished_before_action true true );
+      ( "exact NaN binding",
+        nan_substitution
+          "(y v== #lvar_0) * types(#lvar_0 : Num) * (#lvar_0 v== nan)" );
+      ( "unfolded NaN binding",
+        nan_substitution "(y v== #a) * types(#a : Num) * P(#a)" );
+      ("unfolding avoids implicit lemma binding", unfolding_avoids_lemma_param);
       ( "predicate argument shadows a later formal",
         predicate_arguments "P(y,true)" );
       ( "predicate argument via logical variable",
