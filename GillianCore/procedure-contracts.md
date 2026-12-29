@@ -50,10 +50,13 @@ during heap reasoning and keep them distinct from source names.
    the result. Preserve [raw argument restrictions](GIL_Syntax/Proc.ml).
 2. **Check predicate scope before substitution.** From each PRE and POST,
    follow predicate calls transitively, even with unfolding off. Visit each
-   source declaration once per traversal to handle cycles. Check all
-   definitions, facts and guards before joining declarations, dropping
-   facts or expanding calls. Reject explicit abstract locations and any
-   `Expr.PVar` outside that declaration's own [parameters](GIL_Syntax/Pred.ml).
+   source declaration once per traversal to handle cycles. Complete these
+   checks before joining declarations, dropping facts or expanding calls.
+   Require unique names across each declaration's full
+   [parameter list](GIL_Syntax/Pred.ml), including inputs and outputs
+   together. Calls may repeat arguments.
+   In all definitions, facts and guards, reject explicit abstract locations
+   and any `Expr.PVar` outside that declaration's own parameters.
    Check actual arguments in the enclosing scope. A procedure formal,
    `ret` or an outer predicate parameter cannot implicitly bind a name
    inside the callee. Otherwise [substitution](engine/general_semantics/subst.ml)
@@ -159,6 +162,13 @@ proof order. Compare with `--total --closed-entry --proc=caller`.
   with `--no-unfold`). Change the original declaration to
   `pred P(x): (x == 1i);` and use POST `P(ret)`. Returning `0i` must now
   fail at the postcondition check and returning `1i` must pass.
+- **Duplicate predicate parameters.** With `pred P(x; x): (x == 1i);`,
+  the baseline proves POST `P(ret; 1i)` for a return value of `0i` only
+  with unfolding on. In both settings, reject the duplicate `x` during
+  preprocessing and exclude the summary. Apply the same rule to two inputs
+  or two outputs with the same name. With `pred P(x; y): (y == x);`,
+  POST `P(ret; 1i)` must fail for `0i` and pass for `1i`. POST `P(ret; ret)`
+  must pass for either result.
 - **Abstract location.** A helper with PRE `emp` returns `1i` and promises
   `ret == _$l_x`. At the baseline both summary modes prove the caller's
   `types(ret : Obj)`. Closed entry refutes it. Require the same preprocessing
@@ -219,7 +229,7 @@ slots. Final-local options require a fresh total run.
 
 Recheck existing proofs and dependent callers before reuse, including
 parallel calls, calls with mismatched arity, explicit abstract locations,
-predicates with undeclared names and POSTs that omit `ret` or mention
-reassigned formals.
+predicates with undeclared names or duplicate parameters and POSTs that
+omit `ret` or mention reassigned formals.
 To preserve an intended final-value claim, use an explicit observation.
 A bare formal would check the input.
