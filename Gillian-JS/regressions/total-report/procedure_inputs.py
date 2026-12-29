@@ -14,7 +14,7 @@ BAD_INPUT = "helper case 0 PRE: undeclared input x"
 ORDER = "--proof-dependency=caller:helper"
 
 
-def check(source, status, *options, expected=None, message="", imports=None):
+def check(source, status, *options, expected=None, message="", imports=None, once=()):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         (root / "input.gil").write_text(source)
@@ -27,6 +27,8 @@ def check(source, status, *options, expected=None, message="", imports=None):
         result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=30)
         output = result.stdout + result.stderr
         assert result.returncode == status and message in output, (args, source, output)
+        for diagnostic in once:
+            assert output.count(diagnostic) == 1, (diagnostic, output)
         if expected is None:
             return
         rows = read_report(report, set(expected))
@@ -151,6 +153,65 @@ spec caller() [[ emp ]] [[ (ret == {{ 1i }}) ]] normal
 proc caller() { ret := "helper"(1i); return };
 """
     check(raw, 0, *flags, ORDER, expected={HELPER: "proved", CALLER: "proved"})
+
+
+def rejected_predicates(flags):
+    helper = """pred P(): types(x : Int);
+pred Q(): P();
+spec helper() [[ Q() ]] [[ (ret == 1i) ]] normal
+proc helper() { ret := 1i; return };
+"""
+    caller = """spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { ret := 1i; return };
+"""
+    reason = "predicate P: undeclared input x"
+    rows = check(helper + caller, 1, *flags, expected={HELPER: "unproved", CALLER: "proved"})
+    rejected(rows[HELPER], reason)
+    check(helper + caller, 0, *flags, "--proc=caller", message="All specs succeeded")
+    check(helper + caller, 0, *flags, "--proc=caller", expected={CALLER: "proved"})
+    dependent = helper + caller.replace("ret := 1i", 'ret := "helper"()')
+    check(dependent, 0, *flags, "--proc=caller", "--closed-entry", expected={CALLER: "proved"})
+    check(dependent, 124, *flags, ORDER, expected={HELPER: "unproved", CALLER: "unknown"})
+    # A predicate used by a remaining obligation still needs a matching plan.
+    live = caller.replace("ret := 1i", "unfold P(); ret := 1i")
+    check(helper + live, 1, *flags, "--proc=caller", message="MP failed for predicate P")
+    # An unrelated planning error must not disappear along with the bad PRE.
+    unrelated = "pred Other(): types(y : Int);\n"
+    check(unrelated + helper + caller, 1, *flags, "--proc=caller",
+          message="MP failed for predicate Other")
+
+
+def rejected_declaration(flags):
+    source = """axiomatic spec helper() [[ (x == 1i) ]] [[ (ret == 1i) ]] normal
+spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { ret := CALL; return };
+"""
+    calls = [('"helper"()', "helper has no usable summary"),
+             ('apply({{ "helper" }})', "helper Apply target has no executable body")]
+    for (call, reason), mode in product(calls, [[], ["--closed-entry"]]):
+        rows = check(source.replace("CALL", call), 124, *flags, *mode, "--proc=caller",
+                     expected={CALLER: "unknown"})
+        assert reason in rows[CALLER]["reason"], rows
+    missing = source.split("\n", 1)[1].replace("CALL", '"helper"()')
+    check(missing, 124, *flags, "--total", message="helper has no body")
+
+
+def sibling_diagnostics(flags):
+    invalid = "[[ (x == 1i) ]] [[ emp ]] normal"
+    failed = "[[ emp ]] [[ (ret == 0i) ]] normal"
+    for index, cases in enumerate([(invalid, failed), (failed, invalid)]):
+        source = f"""spec helper()
+{cases[0]};
+{cases[1]}
+proc helper() {{ ret := 1i; return }};
+"""
+        bad = ("procedure", "helper", index)
+        sibling = ("procedure", "helper", 1 - index)
+        reason = f"helper case {index} PRE: undeclared input x"
+        rows = check(source, 1, *flags, once=(reason, "Couldn't satisfy postcondition"),
+                     expected={bad: "unproved", sibling: "unproved"})
+        rejected(rows[bad], reason)
+        assert rows[sibling]["diagnostic"]["msg"] == "Couldn't satisfy postcondition"
 
 
 def mixed_case_status(flags):
@@ -300,6 +361,9 @@ for flags in [[], ["--no-unfold"]]:
     for apply, arg in product([False, True], ["", "1i", "0i"]):
         calls(flags, apply, arg)
     interfaces(flags)
+    rejected_predicates(flags)
+    rejected_declaration(flags)
+    sibling_diagnostics(flags)
     mixed_case_status(flags)
     bispec_body(flags)
     unselected_metadata(flags)

@@ -1265,7 +1265,7 @@ struct
       (lnames_to_verify : SS.t) : annot MP.prog * t list * t list =
     Preparation_provenance.preparing ~procedures:pnames_to_verify
       ~lemmas:lnames_to_verify @@ fun () ->
-    let ipreds = MP.init_preds prog.preds in
+    let ipreds = MP.init_preds (Total_cases.planned_predicates cases prog.preds) in
     match ipreds with
     | Error (e, loc) ->
         let msg =

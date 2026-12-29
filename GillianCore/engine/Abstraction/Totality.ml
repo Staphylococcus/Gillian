@@ -917,29 +917,35 @@ let order_procs
       then unsupported (name ^ " has duplicate formal parameters.");
       List.iter
         (fun (callee, arity) ->
-          let target =
-            match Prog.get_proc prog callee with
-            | Some p -> p
-            | None -> unsupported (callee ^ " has no body.")
-          in
+          match Prog.get_proc prog callee with
+          | None ->
+              (* A rejected declaration still resolves the name. Let the
+                 interpreter report the unavailable call on its proof path,
+                 just as it does for Apply. *)
+              (match Hashtbl.find_opt prog.only_specs callee with
+              | Some { spec_sspecs = []; _ } -> ()
+              | _ -> unsupported (callee ^ " has no body."))
           (* A single invalid case disables summary use, but valid siblings
              still need their own checks and a place in proof order. *)
-          if invalid_summary callee then ()
-          else if SS.mem callee selected then (
-            Proc.validate_raw_args ~macros:prog.macros target;
-            let target_spec = match target.proc_spec with Some s -> s
-              | None -> unsupported (callee ^ " has no checked specification.") in
-            if arity <> Spec.summary_arity target_spec then
-              unsupported
-                (callee
-               ^ " requires exact call arity in the current totality fragment."
-                ))
-          else if not (!Config.Verification.closed_entry
-                       || SS.mem name !Config.Verification.closed_initializers
-                       || inline_body target) then
-            unsupported
-              (callee
-             ^ " must be selected and proved total along with its caller."))
+          | Some _ when invalid_summary callee -> ()
+          | Some target when SS.mem callee selected ->
+              Proc.validate_raw_args ~macros:prog.macros target;
+              let target_spec =
+                match target.proc_spec with
+                | Some s -> s
+                | None -> unsupported (callee ^ " has no checked specification.")
+              in
+              if arity <> Spec.summary_arity target_spec then
+                unsupported
+                  (callee
+                 ^ " requires exact call arity in the current totality fragment.")
+          | Some target ->
+              if not (!Config.Verification.closed_entry
+                      || SS.mem name !Config.Verification.closed_initializers
+                      || inline_body target) then
+                unsupported
+                  (callee
+                 ^ " must be selected and proved total along with its caller."))
         callees;
       let callees =
         List.map fst callees |> List.filter (fun n -> SS.mem n selected)

@@ -47,10 +47,24 @@ type target = { original : slot array; mutable expanded : expansion array }
 type t = {
   targets : (kind * string, target) Hashtbl.t;
   reserved : SS.t;
+  excluded_preds : SS.t ref;
   on_result : (slot -> unit) option;
 }
 
 let observe t on_result = { t with on_result = Some on_result }
+
+let exclude_predicates t names =
+  t.excluded_preds := SS.union names !(t.excluded_preds)
+
+let planned_predicates cases preds =
+  match cases with
+  | Some t when not (SS.is_empty !(t.excluded_preds)) ->
+      let copy = Hashtbl.copy preds in
+      Hashtbl.filter_map_inplace
+        (fun name p -> if SS.mem name !(t.excluded_preds) then None else Some p)
+        copy;
+      copy
+  | _ -> preds
 
 let with_input_names cases f =
   match cases with
@@ -129,7 +143,8 @@ let create prog : t =
                Option.is_none lemma.lemma_proof ))
            lemma.lemma_specs))
     lemmas;
-  { targets; reserved = Prog.internal_lvars prog; on_result = None }
+  { targets; reserved = Prog.internal_lvars prog; excluded_preds = ref SS.empty;
+    on_result = None }
 
 let slots (t : t) =
   Hashtbl.fold
@@ -214,9 +229,22 @@ let use_induction check =
 (* A recursive call uses the group's summary as its induction hypothesis.
    Until the whole group succeeds only direct proofs stand on their own. *)
 let finish_group (t : t) kind name result =
+  let original = (Hashtbl.find t.targets (kind, name)).original in
   let result =
     match result with
     | Ok () -> coverage t kind name
+    | Error (Gillian_result.Error.AnalysisFailures _) ->
+        (* Execution already reported the failing tests. Rejected inputs
+           produced no test, so add their diagnostics once per original case. *)
+        Array.fold_right
+          (fun slot result ->
+            match slot.input_error with
+            | Some diagnostic when not slot.skipped ->
+                Gillian_result.merge
+                  (Error (Gillian_result.Error.AnalysisFailures [ diagnostic ]))
+                  result
+            | _ -> result)
+          original result
     | Error _ -> result
   in
   (if Result.is_error result then
@@ -231,11 +259,11 @@ let finish_group (t : t) kind name result =
              if check.uses_induction && check.result = Some (Ok ()) then
                check.outcomes <- Incomplete reason :: check.outcomes)
            slot.checks)
-       (Hashtbl.find t.targets (kind, name)).original);
+       original);
   (* A failed induction hypothesis can still change individual verdicts until
      the whole group has finished. *)
   Option.iter
-    (fun emit -> Array.iter emit (Hashtbl.find t.targets (kind, name)).original)
+    (fun emit -> Array.iter emit original)
     t.on_result;
   result
 

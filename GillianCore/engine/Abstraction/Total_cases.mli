@@ -52,6 +52,12 @@ val slots : t -> slot list
     The returned inventory shares the same slots. *)
 val observe : t -> (slot -> unit) -> t
 
+(** Preserve the source dependency decision across unfolding. Rejected cases
+    still need the declarations during elaboration, but never a matching plan. *)
+val exclude_predicates : t -> SS.t -> unit
+val planned_predicates :
+  t option -> (string, Pred.t) Hashtbl.t -> (string, Pred.t) Hashtbl.t
+
 (** Resolve an original case across all its expansions. An [Unproved] value
     carries the actual failed check's diagnostic and optional model. *)
 val verdict : slot -> verdict
