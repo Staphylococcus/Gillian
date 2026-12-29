@@ -103,17 +103,59 @@ let get_preds (prog : ('a, 'b) t) : Pred.t list =
 let get_ospecs (prog : ('a, 'b) t) : Spec.t list =
   Hashtbl.fold (fun _ spec ac -> spec :: ac) prog.only_specs []
 
-let validate_predicate_arities (prog : ('a, 'b) t) =
-  (* Preprocessing joins sibling predicates by parameter position. *)
+(* Compare header expressions by formal position. Keep free names distinct
+   from positional names, and never write these comparison keys to the AST. *)
+let header_conditions (pred : Pred.t) =
+  let positions = List.mapi (fun i (x, _) -> (x, string_of_int i)) pred.pred_params in
+  let rename = object
+    inherit [_] Visitors.endo
+    method! visit_PVar () _ x =
+      match List.assoc_opt x positions with
+      | Some i -> Expr.PVar i
+      | None -> Expr.PVar ("free:" ^ x)
+  end in
+  let guard = Option.map (rename#visit_assertion ()) pred.pred_guard in
+  let facts =
+    List.map (rename#visit_expr ()) pred.pred_facts |> List.sort_uniq Expr.compare
+  in
+  (guard, facts)
+
+let validate_predicate_headers (prog : ('a, 'b) t) =
+  (* Joining keeps one interface. Reject conflicts before type elaboration
+     can impose the first declaration's types on every alternative. *)
+  let check name (first : Pred.t) (pred : Pred.t) =
+    let reject msg =
+      let loc =
+        match pred.pred_loc with
+        | Some _ as loc -> loc
+        | None ->
+            List.find_map (fun (p : Pred.t) -> p.pred_loc)
+              (Hashtbl.find_all prog.preds name)
+      in
+      raise (Gillian_result.Exc.compilation_error ?loc msg)
+    in
+    let conflict field =
+      reject (Fmt.str "Incompatible %s for predicate %s" field name)
+    in
+    let a = first.pred_num_params and b = pred.pred_num_params in
+    if a <> b then
+      reject (Fmt.str "Incompatible arities for predicate %s: %d and %d" name
+                (min a b) (max a b));
+    if first.ins_number <> pred.ins_number then conflict "input/output positions";
+    if List.map snd first.pred_params <> List.map snd pred.pred_params then
+      conflict "parameter types";
+    if first.pred_abstract <> pred.pred_abstract then conflict "abstract status";
+    let guard, facts = header_conditions first in
+    let other_guard, other_facts = header_conditions pred in
+    if not (Option.equal Asrt.equal guard other_guard) then conflict "guards";
+    (* Total verification discards user facts before joining. *)
+    if not !Config.Verification.total && not (List.equal Expr.equal facts other_facts)
+    then conflict "facts"
+  in
   Hashtbl.iter
-    (fun name (pred : Pred.t) ->
+    (fun name pred ->
       let first = Hashtbl.find prog.preds name in
-      let a = first.pred_num_params and b = pred.pred_num_params in
-      if a <> b then
-        raise
-          (Gillian_result.Exc.compilation_error ?loc:pred.pred_loc
-             (Fmt.str "Incompatible arities for predicate %s: %d and %d" name
-                (min a b) (max a b))))
+      if first != pred then check name first pred)
     prog.preds
 
 let validate_declarations (prog : ('a, 'b) t) =
@@ -128,7 +170,7 @@ let validate_declarations (prog : ('a, 'b) t) =
              ("Duplicate axiomatic specification for " ^ name));
       Hashtbl.add seen name ())
     prog.only_specs;
-  validate_predicate_arities prog
+  validate_predicate_headers prog
 
 let get_specs ?(prefer_procedure_specs = false) (prog : ('a, 'b) t) : Spec.t list =
   (* A total body proof and its summary must use the same attached contract.

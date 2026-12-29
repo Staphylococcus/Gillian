@@ -802,7 +802,16 @@ let explicit_param_types
               (oid, SVal.SSubst.substitute_asrt subst ~partial:true a))
             pred2.pred_definitions
       in
-      { pred1 with pred_definitions = defs }
+      (* A single clause can forbid automatic unfolding. Duplication and
+         exemptions from tracking or scope checks require unanimous consent. *)
+      {
+        pred1 with
+        pred_definitions = defs;
+        pred_nounfold = pred1.pred_nounfold || pred2.pred_nounfold;
+        pred_pure = pred1.pred_pure && pred2.pred_pure;
+        pred_internal = pred1.pred_internal && pred2.pred_internal;
+        pred_normalised = pred1.pred_normalised && pred2.pred_normalised;
+      }
   in
 
   (* Explicit Parameter Types *)

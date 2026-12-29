@@ -111,6 +111,45 @@ def incompatible(flags):
               library=unit if inclusion else "")
 
 
+def sibling_headers(flags):
+    plain = "nounfold pred Choice(x): (x == 0i);"
+    other = "nounfold pred Choice(y): (y == 1i);"
+    guarded = other + " guard: (0i == 1i);"
+    fold = CALLER.replace("ret := 1i", "fold Choice(1i); unfold Choice(1i); ret := 1i")
+    conflicts = [
+        (plain, guarded, "guards"),
+        (plain + " guard: emp;", guarded, "guards"),
+        (plain, "abstract pred Choice(x);", "abstract status"),
+        (plain, "pred Choice(; y): (y == 1i);", "input/output positions"),
+        ("pred Choice(x : Int): (x == 0i);", other, "parameter types"),
+        ("pred Choice(x : Int): (x == 0i);", "pred Choice(y : Bool): (y == true);",
+         "parameter types"),
+    ]
+    facts = plain + " facts: (x == 0i);"
+    if "--total" not in flags:
+        conflicts.append((facts, other, "facts"))
+    for (a, b, field), imported, reverse in product(conflicts, [True, False], [False, True]):
+        unit = "\n".join([b, a] if reverse else [a, b]) + "\n"
+        check((IMPORT if imported else unit) + fold, flags, 2,
+              f"Incompatible {field} for predicate Choice", library=unit if imported else "")
+    if not flags:
+        body = 'import "library.gil"; bispec main(): [[ emp ]] proc main() { ret := 1i; return };'
+        for a, b, field in conflicts:
+            check(body, [], 2, f"Incompatible {field} for predicate Choice",
+                  command="act", library=a + "\n" + b)
+
+    # Renaming the formal leaves the shared guard and facts unchanged.
+    shared = plain + " facts: (x == x); guard: (x == x);\n"
+    shared += other + " facts: (y == y); guard: (y == y);"
+    check(IMPORT + CALLER, flags, 0, "", library=shared, cases={"caller": "proved"})
+    if "--total" in flags:
+        check(IMPORT + fold, flags, 124, "abstract or guarded predicate folding",
+              library=shared, cases={"caller": "unknown"})
+        # Total proofs ignore user facts on every clause.
+        check(IMPORT + fold, flags, 0, "", library=facts + "\n" + other,
+              cases={"caller": "proved"})
+
+
 def alternatives(flags):
     unfold = "unfold Choice(x); " if "--no-unfold" in flags else ""
     clauses = "pred Choice(x): (x == 0i); pred Choice(x): (x == 1i);\n"
@@ -149,6 +188,6 @@ if __name__ == "__main__":
     for unfold in [[], ["--no-unfold"]]:
         sibling_purity(["--total", *unfold])
         for mode in [[], ["--total"]]:
-            for test in [incompatible, alternatives, axioms]:
+            for test in [incompatible, sibling_headers, alternatives, axioms]:
                 test(mode + unfold)
     print("Declaration linking controls passed")

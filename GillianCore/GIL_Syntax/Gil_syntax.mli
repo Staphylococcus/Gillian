@@ -1200,10 +1200,10 @@ module Prog : sig
   (** Get all only-specs *)
   val get_ospecs : ('a, 'b) t -> Spec.t list
 
-  (** Check sibling arities before bi-abduction joins predicate definitions. *)
-  val validate_predicate_arities : ('a, 'b) t -> unit
+  (** Check that sibling predicates can share one interface before joining. *)
+  val validate_predicate_headers : ('a, 'b) t -> unit
 
-  (** Check axiom uniqueness and sibling predicate arities before linking
+  (** Check axiom uniqueness and sibling predicate headers before linking
       verification units or assigning case indices to a direct input. *)
   val validate_declarations : ('a, 'b) t -> unit
 

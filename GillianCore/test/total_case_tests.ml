@@ -346,10 +346,15 @@ let conflicting_predicate_arities () =
   with_total [ "answer" ] @@ fun () ->
   let prog = program ("pred P(): emp;\n" ^ answer) in
   let other = program "pred P(x): (x == 0i);" in
-  let prog = Prog.add_pred prog (Prog.get_pred_exn other "P") in
+  let located = Prog.get_pred_exn other "P" in
+  let unlocated = { (Prog.get_pred_exn prog "P") with pred_loc = None } in
+  Hashtbl.replace prog.preds "P" unlocated;
+  let prog = Prog.add_pred prog located in
   let reject f =
     match Gillian_result.try_ (fun () -> ignore (f ()); Ok ()) with
-    | Error (CompilationError { msg; _ }) ->
+    | Error (CompilationError { msg; loc; _ }) ->
+        Alcotest.(check bool) "use the available sibling location" true
+          (Option.is_some loc && loc = located.pred_loc);
         Alcotest.(check string) "conflicting predicate declarations"
           "Incompatible arities for predicate P: 0 and 1" msg
     | Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
@@ -357,6 +362,26 @@ let conflicting_predicate_arities () =
   in
   reject (fun () -> Cases.create prog);
   reject (fun () -> Engine.LogicPreprocessing.preprocess prog true)
+
+let sibling_modifiers () =
+  with_total [ "answer" ] @@ fun () ->
+  let a = "pure pred P(x): (x == 0i);" in
+  let b = "nounfold pred P(y): (y == 1i);" in
+  List.iter
+    (fun source ->
+      let raw = program source in
+      Hashtbl.filter_map_inplace
+        (fun _ (p : Pred.t) ->
+          Some { p with pred_internal = p.pred_pure; pred_normalised = p.pred_pure })
+        raw.preds;
+      let prog = Engine.LogicPreprocessing.preprocess raw false in
+      let p = Prog.get_pred_exn prog "P" in
+      Alcotest.(check bool) "retain nounfold" true p.pred_nounfold;
+      Alcotest.(check bool) "require unanimous purity" false p.pred_pure;
+      Alcotest.(check bool) "track public dependencies" false p.pred_internal;
+      Alcotest.(check bool) "retain scope checks" false p.pred_normalised;
+      Alcotest.(check int) "both clauses" 2 (List.length p.pred_definitions))
+    [ a ^ b; b ^ a ]
 
 let failed_normalization () =
   with_total [ "answer" ] @@ fun () ->
@@ -1834,6 +1859,7 @@ proc answer(y) { ret := y; return };
       ("imported predicate clauses retain source order", imported_predicate_clauses);
       ("duplicate axioms before case selection", duplicate_axioms);
       ("conflicting predicate arities in direct input", conflicting_predicate_arities);
+      ("sibling predicate modifiers", sibling_modifiers);
       ("raised normalization failure", failed_normalization);
       ("invalid final local", failed_final_local);
       ("failed middle matching plan", failed_plan);

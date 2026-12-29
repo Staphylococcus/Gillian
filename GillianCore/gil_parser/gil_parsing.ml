@@ -271,7 +271,7 @@ module Make (Annot : Annot.S) = struct
       Gillian_result.try_ (fun () ->
           (match !Config.current_exec_mode with
           | Verification -> Prog.validate_declarations prog
-          | BiAbduction -> Prog.validate_predicate_arities prog
+          | BiAbduction -> Prog.validate_predicate_headers prog
           | Concrete | Symbolic -> ());
           Ok ())
     in

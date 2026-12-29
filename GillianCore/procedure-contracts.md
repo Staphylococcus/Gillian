@@ -56,12 +56,9 @@ during heap reasoning and keep them distinct from source names.
    source declaration once per traversal to handle cycles. Complete these
    checks before joining declarations, dropping facts or expanding calls.
    Keep all clauses in source order from the first file that defines the
-   predicate, giving local definitions precedence. Both verification and
-   bi-abduction (ACT) reject conflicting predicate arities during linking
-   (compilation error, 2). Verification also rejects duplicate axioms before
-   case allocation. In total mode, allow duplication of a `pure` predicate
-   only when every clause of every reachable predicate is resource-free,
-   including sibling declarations reached through an alias.
+   predicate, giving local definitions precedence. Apply the
+   [header rules](#joining-predicate-declarations) before joining clauses.
+   Verification also rejects duplicate axioms before case allocation.
    Require unique names across each declaration's full
    [parameter list](GIL_Syntax/Pred.ml), including inputs and outputs
    together. Calls may repeat arguments.
@@ -88,6 +85,34 @@ during heap reasoning and keep them distinct from source names.
 5. **Reuse only public facts.** Apply the following rules to direct calls
    and `Apply` in both modes and each member of a partial `par` call.
    Reject output bindings via `use_subst`.
+
+### Joining predicate declarations
+
+**A join must preserve every clause and every restriction on its use.**
+Changing declaration order must never grant permission to fold, unfold or
+duplicate a predicate. For example, an unguarded definition cannot remove
+the guard on another definition of the same name.
+
+[Linking](GIL_Syntax/Prog.ml) checks whether one header can represent all
+clauses before type elaboration. Verification and bi-abduction (ACT) reject
+incompatible headers with a compilation error (exit 2). The diagnostic
+names the predicate and conflict and includes an available source location.
+Compare parameters by position, so renaming a formal preserves its meaning.
+
+| Field | Rule for siblings |
+| --- | --- |
+| Arity, input/output split, parameter types | Require agreement at every position. An omitted annotation differs from an explicit type. |
+| Abstract status and guard | Require the same status and structurally equal guards after positional renaming. Absence of a guard differs from a guard of `emp`. Total verification still declines guarded and abstract folding and unfolding. |
+| Author facts | Partial verification and ACT require the same set of facts after positional renaming. Total verification discards all author facts. |
+| `nounfold` | Any declaration can block eager unfolding. |
+| `pure` | Require every declaration to opt in. Total verification also checks every reachable clause for resources, including through aliases. |
+| Internal and normalized flags | Require agreement from all declarations before skipping dependency tracking or source checks. |
+
+[Preprocessing](engine/Abstraction/LogicPreprocessing.ml) retains clause
+labels and bodies in order, renaming formals into the shared header. Source
+paths and locations identify declarations for diagnostics. They do not
+grant proof permissions. The [linking controls](../Gillian-JS/regressions/total-report/declaration_linking.py)
+exercise local and imported declarations in both orders.
 
 ### JavaScript scope across POST alternatives
 
