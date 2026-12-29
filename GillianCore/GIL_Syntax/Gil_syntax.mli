@@ -950,6 +950,7 @@ module Spec : sig
   (** Return the list of parameters of a Spec *)
   val get_params : t -> string list
   val input_params : t -> string list
+  val formal_mismatch : t -> label:string -> string list -> string option
   val validate_raw_args : t -> unit
   val summary_arity : t -> int
   val pp_raw_args : Format.formatter -> t -> unit

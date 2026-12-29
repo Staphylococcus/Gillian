@@ -34,6 +34,7 @@ type slot = {
   skipped : bool;
   mutable checks : check list;
   mutable preparation_errors : string list;
+  mutable input_error : Gillian_result.Error.analysis_failure option;
   mutable pending : int;
   mutable infeasible : string option;
 }
@@ -88,6 +89,7 @@ let create prog : t =
                skipped = skipped || excluded;
                checks = [];
                preparation_errors = [];
+               input_error = None;
                pending = 1;
                infeasible = None;
              })
@@ -165,9 +167,10 @@ let failure checks =
     None checks
 
 let verdict slot =
-  match (slot.checks, slot.preparation_errors, slot.infeasible) with
+  match (slot.input_error, slot.checks, slot.preparation_errors, slot.infeasible) with
   | _ when slot.skipped -> Unknown "Skipped verification"
-  | [], [], Some why when slot.pending = 0 -> Vacuously_proved why
+  | Some diagnostic, _, _, _ -> Unproved { diagnostic; model = None }
+  | None, [], [], Some why when slot.pending = 0 -> Vacuously_proved why
   | _ -> (
       match (failure slot.checks, slot.preparation_errors) with
       | Some f, _ -> Unproved f
@@ -180,6 +183,25 @@ let verdict slot =
           match List.find_map check_reason slot.checks with
           | Some why -> Unknown why
           | None -> Proved))
+
+(* Retain the issue on the original slot, before an infeasible PRE can
+   disappear during unfolding. Direct clients may have no inventory. *)
+let reject_input cases name index loc why =
+  let diagnostic i =
+    Gillian_result.Error.make_analysis_failure ~is_preprocessing:true
+      ~in_target:name ?loc (Fmt.str "%s case %d PRE: %s" name i why)
+  in
+  match Option.bind cases (fun t -> Hashtbl.find_opt t.targets (Procedure, name)) with
+  | None ->
+      raise (Gillian_result.Exc.Gillian_error (AnalysisFailures [ diagnostic index ]))
+  | Some target ->
+      let slot = target.expanded.(index).slot in
+      slot.input_error <- Some (diagnostic slot.identity.index)
+
+let rejected_inputs cases name =
+  match Option.bind cases (fun t -> Hashtbl.find_opt t.targets (Procedure, name)) with
+  | None -> false
+  | Some target -> Array.exists (fun s -> Option.is_some s.input_error) target.original
 
 (* Only feasible cases supply a callable plan. Preserve the legacy CLI's
    rejection of an entirely empty proof, independently of case verdicts. *)
@@ -201,7 +223,17 @@ let coverage (t : t) kind name =
       | Unproved f ->
           Error (Gillian_result.Error.AnalysisFailures [ f.diagnostic ])
   in
-  check 0 false
+  let errors =
+    Array.fold_right
+      (fun slot errors ->
+        match slot.input_error with
+        | Some error when not slot.skipped -> error :: errors
+        | _ -> errors)
+      original []
+  in
+  match errors with
+  | [] -> check 0 false
+  | errors -> Error (Gillian_result.Error.AnalysisFailures errors)
 
 let use_induction check =
   Option.iter (fun check -> check.uses_induction <- true) check

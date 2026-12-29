@@ -409,6 +409,30 @@ let direct_sibling_plans () =
         (List.length (Hashtbl.find_all prog.preds "P")))
     [ (a, b); (b, a) ]
 
+let undeclared_input () =
+  with_total [ "answer" ] @@ fun () ->
+  let prog =
+    program
+      {|
+spec answer()
+[[ (x == 1i) ]] [[ (ret == 1i) ]] normal
+proc answer() { ret := x; return };
+|}
+  in
+  (* Deliberately bypass both the CLI and logic preprocessing. *)
+  let result =
+    Gillian_result.try_ @@ fun () ->
+    Prog_env.using_prog prog @@ fun () ->
+    V.verify_prog ~init_data:() prog false None
+  in
+  match result with
+  | Error (AnalysisFailures
+      [{ is_preprocessing = true; in_target = Some "answer"; loc = Some _; msg }]) ->
+      Alcotest.(check string) "source error"
+        "answer case 0 PRE: undeclared input x" msg
+  | Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+  | Ok () -> Alcotest.fail "undeclared input entered the store"
+
 let duplicate_axioms () =
   with_total [ "answer" ] @@ fun () ->
   let prog =
@@ -474,6 +498,45 @@ let sibling_modifiers () =
       Alcotest.(check bool) "retain scope checks" false p.pred_normalised;
       Alcotest.(check int) "both clauses" 2 (List.length p.pred_definitions))
     [ a ^ b; b ^ a ]
+
+let direct_input_scope () =
+  with_total [ "answer" ] @@ fun () ->
+  let prog = program answer in
+  let proc = Prog.get_proc_exn prog "answer" in
+  let spec = Option.get proc.proc_spec in
+  let case = List.hd spec.spec_sspecs in
+  (* The AST constructor determines identity, independent of spelling. *)
+  let value = Expr.EList [ Expr.ALoc "opaque" ] in
+  let pre = [ Asrt.Pure (BinOp (value, Equal, LVar "#loc_0")) ] in
+  let bad = { case with ss_pre = (pre, snd case.ss_pre) } in
+  let proc_spec = Some { spec with spec_sspecs = [ case; bad ] } in
+  Hashtbl.replace prog.procs "answer" { proc with proc_spec };
+  let reject expected f =
+    match Gillian_result.try_ (fun () -> ignore (f ()); Ok ()) with
+    | Error (AnalysisFailures
+        [{ is_preprocessing = true; in_target = Some "answer"; loc = Some _; msg }]) ->
+        Alcotest.(check string) "reject malformed direct input at source" expected msg
+    | Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+    | Ok () -> Alcotest.fail "accepted malformed direct input"
+  in
+  let loc = "answer case 1 PRE: explicit abstract location opaque" in
+  reject loc (fun () -> V.init_proc ~init_data:() prog "answer");
+  reject loc (fun () -> V.Debug.prepare_tests_for_prog ~init_data:() prog);
+  reject loc (fun () -> V.Debug.get_tests_for_prog ~init_data:() prog);
+  Hashtbl.replace prog.procs "answer" { proc with proc_name = "other" };
+  reject "answer case 0 PRE: contract name differs from procedure: answer vs other"
+    (fun () -> V.Debug.prepare_tests_for_prog ~init_data:() prog)
+
+let cyclic_input_scope () =
+  with_total [ "answer" ] @@ fun () ->
+  let prog = program {|
+pred P(a,b): Q(a), (a == b);
+pred Q(y): P(y,y);
+spec answer(x) [[ P(x,x) ]] [[ (ret == x) ]] normal
+proc answer(x) { ret := x; return };
+|} in
+  (* Test source validation independently of recursive proof search. *)
+  ignore (Engine.LogicPreprocessing.validate_inputs prog)
 
 let failed_normalization () =
   with_total [ "answer" ] @@ fun () ->
@@ -1955,6 +2018,9 @@ proc answer(y) { ret := y; return };
       ("local sibling source order", sibling_source_order);
       ("direct verification covers imported siblings", direct_sibling_proofs);
       ("direct plans cover all siblings", direct_sibling_plans);
+      ("undeclared input at verifier entry", undeclared_input);
+      ("direct AST input scope", direct_input_scope);
+      ("cyclic predicate input scope", cyclic_input_scope);
       ("raised normalization failure", failed_normalization);
       ("invalid final local", failed_final_local);
       ("failed middle matching plan", failed_plan);

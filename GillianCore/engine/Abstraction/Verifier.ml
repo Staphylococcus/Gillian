@@ -1287,7 +1287,9 @@ struct
         Fmt.pr "Obtaining specs to verify...\n@?";
         let specs_to_verify =
           List.filter
-            (fun (spec : Spec.t) -> SS.mem spec.spec_name pnames_to_verify)
+            (fun (spec : Spec.t) ->
+              SS.mem spec.spec_name pnames_to_verify
+              && not (Total_cases.rejected_inputs cases spec.spec_name))
             (Prog.get_specs ~prefer_procedure_specs:!Config.Verification.total prog)
         in
 
@@ -1444,7 +1446,8 @@ struct
     let total_order =
       if !Config.Verification.total then
         Some
-          (Totality.order_procs ~is_action_total:SState.is_action_total
+          (Totality.order_procs ~rejected:(Total_cases.rejected_inputs cases)
+             ~is_action_total:SState.is_action_total
              ~set_loop_info:PC.Annot.set_loop_info prog pnames_to_verify)
       else None
     in
@@ -1476,8 +1479,8 @@ struct
           | Some names -> List.map (group Total_cases.Procedure tests) names
       in
       let continue = function
-        | Error (Gillian_result.Error.OperationError _) when Option.is_some cases ->
-            true
+        | Error (Gillian_result.Error.OperationError _ | AnalysisFailures _)
+          when Option.is_some cases -> true
         | result -> Gillian_result.should_continue result
       in
       let run_test prog kind test =
@@ -1564,9 +1567,20 @@ struct
       prog
       pnames_to_verify
       lnames_to_verify =
-    Config.Verification.with_fresh_closed_entry_heap_phase (fun () ->
-        verify_procs_in_scope ?cases ~init_data ?prev_results prog pnames_to_verify
-          lnames_to_verify)
+    match cases with
+    | Some inventory
+      when SS.is_empty lnames_to_verify && not (SS.is_empty pnames_to_verify)
+           && SS.for_all (Total_cases.rejected_inputs cases) pnames_to_verify ->
+        (* No test can run. Predicate planning must not mask source errors. *)
+        SS.fold
+          (fun name result ->
+            let group = Total_cases.finish_group inventory Procedure name (Ok ()) in
+            Gillian_result.merge result group)
+          pnames_to_verify (Ok ())
+    | _ ->
+        Config.Verification.with_fresh_closed_entry_heap_phase (fun () ->
+            verify_procs_in_scope ?cases ~init_data ?prev_results prog pnames_to_verify
+              lnames_to_verify)
 
   let select_procs_and_lemmas ~procs_to_verify ~lemmas_to_verify =
     Preparation_provenance.select_procs_and_lemmas ~procs_to_verify ~lemmas_to_verify
@@ -1574,7 +1588,7 @@ struct
   let init_proc ~(init_data : SPState.init_data) (prog : prog_t) proc_name :
       SAInterpreter.result_t SAInterpreter.cont_func list =
     L.Phase.with_normal ~title:"Program verification" @@ fun () ->
-    Prog.validate_declarations prog;
+    let prog = LogicPreprocessing.validate_inputs prog in
     (* Analyse all procedures and lemmas *)
     let procs_to_verify = SS.of_list (Prog.get_noninternal_proc_names prog) in
     let lemmas_to_verify = SS.of_list (Prog.get_noninternal_lemma_names prog) in
@@ -1612,7 +1626,7 @@ struct
       (source_files : SourceFiles.t option) : unit Gillian_result.t =
     L.Phase.with_normal ~title:"Program verification" @@ fun () ->
     Total_cases.with_input_names cases @@ fun () ->
-    Prog.validate_declarations prog;
+    let prog = LogicPreprocessing.validate_inputs ?cases prog in
     let open ResultsDir in
     let open ChangeTracker in
     if !Config.Verification.proof_final_locals <> [] &&
@@ -1693,7 +1707,7 @@ struct
 
   module Debug = struct
     let prepare_tests_for_prog ~init_data (prog : prog_t) =
-      Prog.validate_declarations prog;
+      let prog = LogicPreprocessing.validate_inputs prog in
       let procedures = SS.of_list (Prog.get_noninternal_proc_names prog) in
       let lemmas = SS.of_list (Prog.get_noninternal_lemma_names prog) in
       let procedures, lemmas = select_procs_and_lemmas
@@ -1703,7 +1717,7 @@ struct
       List.length procedure_tests, List.length lemma_tests
 
     let get_tests_for_prog ~init_data (prog : prog_t) =
-      Prog.validate_declarations prog;
+      let prog = LogicPreprocessing.validate_inputs prog in
       let open Syntaxes.Option in
       let ipreds = MP.init_preds prog.preds in
       let preds = Result.get_ok ipreds in

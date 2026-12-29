@@ -75,6 +75,18 @@ let get_params (spec : t) : string list = spec.spec_params
 let input_params (spec : t) =
   Option.value ~default:spec.spec_params spec.spec_raw_args
 
+let formal_mismatch (spec : t) ~label names =
+  let rec compare_at i contract actual =
+    match (contract, actual) with
+    | [], [] -> None
+    | c :: cs, a :: rest when c = a -> compare_at (i + 1) cs rest
+    | _ ->
+        let head = function [] -> "<missing>" | x :: _ -> x in
+        Some (Fmt.str "position %d: contract %s, %s %s"
+                i (head contract) label (head actual))
+  in
+  compare_at 1 spec.spec_params names
+
 let validate_raw_args (spec : t) =
   match spec.spec_raw_args with
   | None -> ()
@@ -83,19 +95,26 @@ let validate_raw_args (spec : t) =
       if not spec.spec_to_verify || spec.spec_incomplete || spec.spec_sspecs = []
          || List.exists (fun (s : st) -> not s.ss_to_verify) spec.spec_sspecs
       then invalid "requires a complete checked specification";
-      let prefix = List.filteri (fun i _ -> i < List.length spec.spec_params) names in
-      if prefix <> spec.spec_params then invalid "formal prefix differs";
+      let arity = List.length spec.spec_params in
+      let prefix = List.filteri (fun i _ -> i < arity) names in
+      Option.iter (fun why -> invalid ("formal prefix differs at " ^ why))
+        (formal_mismatch spec ~label:"raw_args" prefix);
       (* Quoted metadata slots permit keywords, but no lexer-incompatible
          escapes. This proof-only interface uses simple ASCII identifiers. *)
       let identifier name =
         Str.string_match (Str.regexp "[A-Za-z_][A-Za-z0-9_]*") name 0
         && Str.match_end () = String.length name in
-      if List.exists (fun name -> not (identifier name) || not (Names.is_pvar_name name)) names
-         || SS.cardinal (SS.of_list names) <> List.length names
-      then invalid "empty or duplicate input name";
-      List.iteri (fun i name ->
-        if i >= List.length spec.spec_params && name = Names.return_variable
-        then invalid "reserved surplus name") names
+      let rec check i seen = function
+        | [] -> ()
+        | name :: rest ->
+            if not (identifier name && Names.is_pvar_name name) then
+              invalid (Fmt.str "invalid input name %S" name);
+            if SS.mem name seen then invalid ("duplicate input " ^ name);
+            if i >= arity && name = Names.return_variable
+            then invalid ("reserved surplus name " ^ name);
+            check (i + 1) (SS.add name seen) rest
+      in
+      check 0 SS.empty names
 
 let summary_arity (spec : t) = List.length (input_params spec)
 

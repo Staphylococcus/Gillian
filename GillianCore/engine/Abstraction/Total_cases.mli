@@ -34,6 +34,7 @@ type slot = private {
   skipped : bool;
   mutable checks : check list;
   mutable preparation_errors : string list;
+  mutable input_error : Gillian_result.Error.analysis_failure option;
   mutable pending : int;
   mutable infeasible : string option;
 }
@@ -58,6 +59,10 @@ val verdict : slot -> verdict
 (** Check every original before making a procedure or lemma callable. *)
 val finish_group :
   t -> kind -> string -> unit Gillian_result.t -> unit Gillian_result.t
+
+(** Record a PRE error before proof preparation, or raise it for direct callers. *)
+val reject_input : t option -> string -> int -> Location.t option -> string -> unit
+val rejected_inputs : t option -> string -> bool
 
 val use_induction : check option -> unit
 val select : ('a, int) Prog.t -> SS.t * SS.t

@@ -48,6 +48,11 @@ during heap reasoning and keep them distinct from source names.
    callable declarations, [checked overlays](../Gillian-JS/lib/Compiler/JS2GIL_ParserAndCompiler.ml)
    and direct verifier inputs. Reject duplicate inputs and reserve `ret` for
    the result. Preserve [raw argument restrictions](GIL_Syntax/Proc.ml).
+   [Procedure input validation](engine/Abstraction/Procedure_inputs.ml) checks
+   PREs before preprocessing and at direct verifier entry. A source error
+   identifies the owning procedure, original zero-based case and offending
+   name. An invalid PRE cannot establish vacuous success. Check missing
+   posts and verifier scope metadata even on unselected contracts.
    Declare each axiomatic specification once per file. Put multiple cases
    under one header. A body can coexist with an axiom. When a body has
    its own contract, total verification uses that contract's cases.
@@ -144,6 +149,14 @@ For a selected case in isolation, exit 124 in either mode and include one
 compilation must report unsupported (124). Neither path may write a weaker
 JSIL or GIL contract. Keep existing validation for explicit `verify_scope`
 metadata in GIL and overlays, including rejection of orphan witnesses.
+
+The [procedure input controls](../Gillian-JS/regressions/total-report/procedure_inputs.py)
+cover two diagnostic boundaries in the regression matrix.
+
+| Row | Required behavior |
+| --- | --- |
+| V6 · Scope after reduction | Require the exact public scope list in every source POST. Unfolding may decompose or simplify that list. Check that the witness survives in each remaining alternative. A new raw case still needs the exact list, even if it shares a witness with a previously checked case. |
+| V7 · Input names | Report the first mismatched position, counting from one, and both names. Use `<missing>` for an absent slot. For an illegal `raw_args` name or a surplus input in the body, identify that input. Retain the original zero-based case number and PRE location. |
 
 ### Argument count and result at a call
 
