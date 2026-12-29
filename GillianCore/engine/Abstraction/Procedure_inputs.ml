@@ -38,15 +38,14 @@ let interface ~macros name proc (spec : Spec.t) =
            None
          with Invalid_argument reason -> Some reason)
 
+let undeclared allowed a = SS.min_elt_opt (SS.diff (Asrt.pvars a) allowed)
+
 let check_pre preds inputs pre =
   (* Check actual expressions in their caller. A predicate's declarations
      have their own binders, so a cycle needs only one visit per name. *)
   let seen = Hashtbl.create 8 in
   let rec assertion context allowed a =
-    match
-      ( SS.min_elt_opt (SS.diff (Asrt.pvars a) allowed),
-        SS.min_elt_opt (Asrt.alocs a) )
-    with
+    match (undeclared allowed a, SS.min_elt_opt (Asrt.alocs a)) with
     | Some x, _ -> Some (context ^ "undeclared input " ^ x)
     | _, Some x -> Some (context ^ "explicit abstract location " ^ x)
     | _ ->

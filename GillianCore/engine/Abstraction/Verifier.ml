@@ -196,6 +196,7 @@ struct
       (t option * (Asrt.t located * Asrt.t located list
         * Spec.verifier_scope_binding option) option) list =
     let kind = if Option.is_none flag then Total_cases.Lemma else Procedure in
+    let pvars = SS.of_list params in
     (* Keep the same inputs fixed during normalization and matching.
        Predicate locals introduced by expansion are not caller inputs. *)
     let inputs =
@@ -205,6 +206,15 @@ struct
       | None -> SS.empty
     in
     let test_of_normalised_state id' (ss_pre, subst) =
+      (if kind = Procedure then
+         let actual = SStore.domain (SPState.get_store ss_pre) in
+         let reject reason x =
+           raise (Gillian_result.Exc.analysis_failure ~is_preprocessing:true
+                    ~in_target:name ?loc:(snd pre)
+                    (Fmt.str "%s input %s in normalized store" reason x))
+         in
+         Option.iter (reject "Undeclared") (SS.min_elt_opt (SS.diff actual pvars));
+         Option.iter (reject "Missing") (SS.min_elt_opt (SS.diff pvars actual)));
       (* Freeze the entry measure using the same normalization as the
          precondition, before clearing the lemma's parameter store. *)
       let entry_rank =
@@ -495,10 +505,10 @@ struct
     let infeasible = ref None in
     let normalized =
       preparing cases kind name id (snd pre) (fun () ->
-          Normaliser.normalise_assertion ~inputs ~init_data ~pred_defs:preds
+          Normaliser.normalise_assertion ~kind ~inputs ~init_data ~pred_defs:preds
             ~on_infeasible:(fun reason -> infeasible := Some reason)
             ~on_loss:(Total_cases.preparation_error cases kind name id)
-            ~pvars:(SS.of_list params) (fst pre))
+            ~pvars (fst pre))
     in
     match cases, normalized with
     | Some inventory, (Error _ | Ok []) ->

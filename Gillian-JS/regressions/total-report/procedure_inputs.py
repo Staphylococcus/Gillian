@@ -245,8 +245,27 @@ proc helper(x) { ret := x; return };
     check(legal, 0, *flags, expected={HELPER: "proved"})
 
 
+def lemma_scope(flags):
+    # Only the second expansion mentions x. Dropping it proves a false lemma.
+    lemma = """pure pred P(a,b): (a == 0i), (a == 1i) * (b == 1i);
+lemma Test(n) [[ P(#n,x) ]] [[ (#n == 0i) ]] [* *]"""
+    if not flags:
+        check(lemma, 1, "--lemma=Test", message="Obtained 2 symbolic tests",
+              once=("Couldn't satisfy postcondition",))
+        check(lemma.replace("(#n == 0i)", "emp"), 0, "--lemma=Test",
+              message="Obtained 2 symbolic tests")
+    # A folded call needs an output position to bind the local x.
+    output = lemma.replace("a,b", "a;b").replace("#n,x", "#n;x")
+    check(output, 1, *flags, "--lemma=Test", message="Couldn't satisfy postcondition")
+    check(output.replace("(#n == 0i)", "emp"), 0, *flags,
+          "--lemma=Test", message="All specs succeeded")
+    check("lemma Test() [[ (x == 1i) ]] [[ emp ]] [* *]", 0, *flags,
+          "--lemma=Test", message="All specs succeeded")
+
+
 if __name__ == "__main__":
     for flags in [[], ["--no-unfold"]]:
+        lemma_scope(flags)
         interfaces(flags)
         scopes(flags)
         imported_predicates(flags)

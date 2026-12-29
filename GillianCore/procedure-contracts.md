@@ -76,10 +76,14 @@ during heap reasoning and keep them distinct from source names.
    predicate and offending name as a preprocessing error in every referring
    case, following the selection rules below.
 3. **Recheck after expansion.** [Preprocessing](engine/Abstraction/LogicPreprocessing.ml)
-   must check instantiated names before reduction, respecting predicate binders.
-   [Normalization](engine/Abstraction/Normaliser.ml) may constrain only declared
-   inputs. Check the initial store domain and pin the input values across
-   simplification. Repeat these checks in direct verifier calls.
+   must check each instantiated PRE clause before reduction can discard it.
+   Attribute an undeclared name to the original procedure case.
+   [Normalization](engine/Abstraction/Normaliser.ml) treats an explicit procedure
+   input set, even an empty one, as the complete store domain. Reserve original
+   logical inputs even when an expansion drops their last occurrence. Pin input
+   values across simplification and check every resulting entry store against
+   the formal and raw argument slots, including in direct verifier calls.
+   Lemma parameters only seed the store. A local may occur in just one branch.
 4. **Separate public and private matching.** [Verifier](engine/Abstraction/Verifier.ml)
    must build the public substitution from pinned inputs and the actual result.
    Resolve private sources separately from the exit store, even for a formal

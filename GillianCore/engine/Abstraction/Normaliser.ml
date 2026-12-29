@@ -887,6 +887,7 @@ module Make (SPState : PState.S) = struct
 
   (** Given an assertion creates a symbolic state and a substitution *)
   let normalise_assertion
+      ?(kind = Total_cases.Procedure)
       ?(inputs = SS.empty)
       ?(on_infeasible = fun _ -> ())
       ?(on_loss = fun _ -> ())
@@ -894,9 +895,21 @@ module Make (SPState : PState.S) = struct
       ~(init_data : SPState.init_data)
       ?(pvars : SS.t option)
       (a : Asrt.t) : ((SPState.t * SESubst.t) list, string) result =
+    (* Check before domain evaluation, reduction or store construction.
+       Lemma parameters seed the store but do not bound lemma-local names. *)
+    let open Syntaxes.Result in
+    let* () =
+      match kind, pvars with
+      | Procedure, Some allowed when Exec_mode.is_verification_exec !Config.current_exec_mode ->
+          (match Procedure_inputs.undeclared allowed a with
+          | None -> Ok ()
+          | Some name -> Error ("Undeclared input " ^ name))
+      | _ -> Ok ()
+    in
     (* Parsed and linked assertions may already use internal names. Avoid
-       both named store aliases and numeric temporaries from the allocator. *)
-    LVar.with_reserved (SS.filter is_internal_lvar_name (Asrt.lvars a)) @@ fun () ->
+       aliasing original inputs even when this expansion no longer uses them. *)
+    let reserved = SS.filter is_internal_lvar_name (SS.union inputs (Asrt.lvars a)) in
+    LVar.with_reserved reserved @@ fun () ->
     let falsePFs pfs = PFS.mem pfs Expr.false_ in
     normalisation_phase "original_domains" (List.length a) (fun () ->
     (if !Config.Verification.total then

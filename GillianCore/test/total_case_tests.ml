@@ -538,6 +538,148 @@ proc answer(x) { ret := x; return };
   (* Test source validation independently of recursive proof search. *)
   ignore (Engine.LogicPreprocessing.validate_inputs prog)
 
+let restricted_store () =
+  with_total [ "answer" ] @@ fun () ->
+  let module N = Engine.Normaliser.Make (PState) in
+  let check pre =
+    match N.normalise_assertion ~init_data:() ~pred_defs:(Engine.MP.init_pred_defs ())
+            ~pvars:Containers.SS.empty pre with
+    | Error msg -> Alcotest.(check string) "input domain" "Undeclared input x" msg
+    | Ok _ -> Alcotest.fail "normalization accepted an undeclared name"
+  in
+  check [ Asrt.Pure (BinOp (PVar "x", Equal, Expr.int 1)) ];
+  check [ Asrt.Pure (BinOp (PVar "x", ValueEqual, PVar "x")) ];
+  check [ Asrt.Pure Expr.false_; Asrt.Types [ (PVar "x", IntType) ] ]
+
+let instantiated_input () =
+  with_total [ "answer" ] @@ fun () ->
+  (* Bypass source validation. Only the infeasible second alternative uses
+     the second actual. Check the instantiation before pruning that branch. *)
+  let prog = program {|
+pure pred InputBranch(a,b): (a == 0i), (a == 1i) * (b == 1i);
+spec answer() [[ InputBranch(0i,hidden) ]] [[ (ret == 0i) ]] normal
+proc answer() { ret := 0i; return };
+|} in
+  let module LP = Engine.LogicPreprocessing in
+  let spec = Option.get (Prog.get_proc_exn prog "answer").proc_spec in
+  let rec_info = LP.find_recursive_preds prog.preds in
+  let result =
+    Gillian_result.try_ @@ fun () ->
+    Ok (LP.unfold_spec prog.preds rec_info spec)
+  in
+  let expected = "answer case 0 PRE: undeclared input hidden" in
+  (match result with
+  | Error (AnalysisFailures
+      [{ is_preprocessing = true; in_target = Some "answer"; loc = Some _; msg }]) ->
+      Alcotest.(check string) "report the rejected expansion" expected msg
+  | Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+  | Ok _ -> Alcotest.fail "lost an illegal input in one alternative");
+  (* Repeat through the cached path with a total-verification inventory. *)
+  let cases = Cases.create prog in
+  Hashtbl.add LP.unfolded_preds "InputBranch" (Prog.get_pred_exn prog "InputBranch");
+  Fun.protect ~finally:(fun () -> Hashtbl.remove LP.unfolded_preds "InputBranch")
+  @@ fun () ->
+  ignore (LP.unfold_spec ~cases prog.preds rec_info spec);
+  match List.map Cases.verdict (Cases.slots cases) with
+  | [ Unproved { diagnostic; _ } ] ->
+      Alcotest.(check string) "retain the original case" expected diagnostic.msg
+  | _ -> Alcotest.fail "lost the rejected cached expansion"
+
+let expanded_verifier_input () =
+  with_total [ "answer" ] @@ fun () ->
+  (* Start from a legal source and supply the expanded program directly. *)
+  let prog = program answer in
+  let cases = Cases.create prog in
+  let proc = Prog.get_proc_exn prog "answer" in
+  let spec = Option.get proc.proc_spec in
+  let expand _ (s : Spec.st) =
+    let pre = [ Asrt.Pure (BinOp (PVar "hidden", ValueEqual, PVar "hidden")) ] in
+    [ s; { s with ss_pre = (pre, snd s.ss_pre) } ]
+  in
+  let spec_sspecs = Cases.expand (Some cases) Procedure "answer" expand spec.spec_sspecs in
+  let proc_spec = Some { spec with spec_sspecs } in
+  Hashtbl.replace prog.procs "answer" { proc with proc_spec };
+  let result =
+    Gillian_result.try_ @@ fun () ->
+    Prog_env.using_prog prog @@ fun () ->
+    V.verify_prog ~cases ~init_data:() prog false None
+  in
+  match result, List.map Cases.verdict (Cases.slots cases) with
+  | Error (AnalysisFailures _), [ Unproved { diagnostic; _ } ] ->
+      Alcotest.(check string) "second expansion belongs to the source case"
+        "answer case 0 PRE: undeclared input hidden" diagnostic.msg
+  | _ -> Alcotest.fail "lost an invalid expansion at verifier entry"
+
+let normalized_inputs () =
+  with_total [ "answer" ] @@ fun () ->
+  let module SS = Containers.SS in
+  let module Store = Engine.SStore in
+  let prog = program {|
+spec answer(formal, unused, obj) raw_args("formal", "unused", "obj", "extra")
+[[ emp ]] [[ (ret == formal) ]] normal
+proc answer(formal, unused, obj) { ret := formal; return };
+|} in
+  let spec = Option.get (Prog.get_proc_exn prog "answer").proc_spec in
+  let allowed = SS.of_list (Spec.input_params spec) in
+  let inputs = SS.of_list [ "#w"; "#lvar_unused" ] in
+  let loc = Expr.ALoc "#loc_internal" in
+  let inspect state =
+    let store = PState.get_store state in
+    Alcotest.(check (list string)) "only declared slots" (SS.elements allowed)
+      (SS.elements (Store.domain store));
+    let value name = Option.get (Store.get store name) in
+    let expr = Alcotest.testable Expr.pp Expr.equal in
+    Alcotest.check expr "formal keeps its witness" (Expr.LVar "#w") (value "formal");
+    Alcotest.check expr "surplus slot stays constrained" (Expr.int 7) (value "extra");
+    Alcotest.check expr "internal location stays abstract" loc (value "obj");
+    Alcotest.(check bool) "unused formal cannot capture an original witness"
+      false (Expr.equal (value "unused") (Expr.LVar "#lvar_unused"))
+  in
+  let module Observed = struct
+    include PState
+    let simplify ?save ?kill_new_lvars ?matching state =
+      inspect state;
+      simplify ?save ?kill_new_lvars ?matching state
+  end in
+  let module N = Engine.Normaliser.Make (Observed) in
+  let bind x value = Asrt.Pure (BinOp (PVar x, ValueEqual, value)) in
+  let pre = [ bind "formal" (LVar "#w"); bind "extra" (Expr.int 7); bind "obj" loc ] in
+  match N.normalise_assertion ~init_data:() ~pred_defs:(Engine.MP.init_pred_defs ())
+          ~inputs ~pvars:allowed pre with
+  | Ok [ (state, _) ] -> inspect state
+  | Error msg -> Alcotest.fail msg
+  | Ok _ -> Alcotest.fail "expected one entry state"
+
+let altered_entry_store () =
+  with_total [ "answer" ] @@ fun () ->
+  let module Changed = struct
+    include PState
+    let simplify ?save ?kill_new_lvars ?matching state =
+      let subst, states = simplify ?save ?kill_new_lvars ?matching state in
+      match matching, states with
+      | Some true, [ state ] ->
+          let other = copy state in
+          Engine.SStore.put (get_store other) "leaked" (Expr.int 0);
+          (subst, [ state; other ])
+      | _ -> (subst, states)
+  end in
+  let module Check =
+    Engine.Verifier.Make (State) (Changed) (PC) (Engine.External.Dummy (PC.Annot))
+  in
+  let prog = program answer in
+  let result =
+    Gillian_result.try_ @@ fun () ->
+    Prog_env.using_prog prog @@ fun () ->
+    Check.verify_prog ~init_data:() prog false None
+  in
+  match result with
+  | Error (AnalysisFailures
+      [{ is_preprocessing = true; in_target = Some "answer"; loc = Some _; msg }]) ->
+      Alcotest.(check string) "inspect every state before execution"
+        "Undeclared input leaked in normalized store" msg
+  | Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+  | Ok () -> Alcotest.fail "accepted a second state with an extra store binding"
+
 let failed_normalization () =
   with_total [ "answer" ] @@ fun () ->
   let slots, result =
@@ -2021,6 +2163,11 @@ proc answer(y) { ret := y; return };
       ("undeclared input at verifier entry", undeclared_input);
       ("direct AST input scope", direct_input_scope);
       ("cyclic predicate input scope", cyclic_input_scope);
+      ("restricted normalization store", restricted_store);
+      ("instantiated input before pruning", instantiated_input);
+      ("normalized procedure input identities", normalized_inputs);
+      ("altered procedure entry store", altered_entry_store);
+      ("expanded inputs at verifier entry", expanded_verifier_input);
       ("raised normalization failure", failed_normalization);
       ("invalid final local", failed_final_local);
       ("failed middle matching plan", failed_plan);
