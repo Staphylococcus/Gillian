@@ -18,6 +18,7 @@ scope preservation.
 | Surplus `raw_args` slot | Corresponding actual argument | Same entry value | Use the complete argument vector |
 | `ret` | Forbidden | Actual result for this completion | Fresh result constrained only by the public POST |
 | Other bare program name | Forbidden | Forbidden, even if a local exists | Never learn or export it |
+| Explicit abstract location (`Expr.ALoc`) | Forbidden | Forbidden | Disqualifies the summary |
 | Logical `#a` free in PRE | Fixed for this case | Same identity through all expansions | Match against this invocation |
 | POST-only `#w` | Absent | Existential, subject to all its constraints | Fresh per invocation, never caller-selected |
 | `--proof-final-local=f:x:#w` | No binding | Require the final slot `x` and check `x v== #w` | Only the public facts about `#w` survive |
@@ -30,6 +31,15 @@ heap facts or an explicit observation. In JavaScript use
 to compare a lexical local with the result. A bare GIL name cannot perform
 that lookup.
 
+Reserve abstract locations for the verifier. Reject `Expr.ALoc` in every
+PRE and POST, including both [GIL spellings](gil_parser/GIL_Lexer.mll) `_$l_x`
+and `_$l_#x`. Check the expression kind, even in nested terms and direct
+AST inputs. A concrete location such as `$lobj` remains legal, as does a
+logical variable such as `#loc_0`. Use `(ret == #w) * types(#w : Obj)` for
+an object witness. [Matching](engine/Abstraction/MP.ml) must establish the
+type from the actual result. Preserve identities that the verifier creates
+during heap reasoning and keep them distinct from source names.
+
 ## Enforcement points
 
 1. **Validate source before pruning.** Match ordered formals to the body.
@@ -37,7 +47,10 @@ that lookup.
    and the table above, even for contradictory cases. Include linked imports,
    callable declarations, [checked overlays](../Gillian-JS/lib/Compiler/JS2GIL_ParserAndCompiler.ml)
    and direct verifier inputs. Reject duplicate inputs and reserve `ret` for
-   the result. Preserve [raw argument restrictions](GIL_Syntax/Proc.ml).
+   the result. For explicit abstract locations, also traverse reachable
+   predicate definitions, facts and guards once per predicate, even with
+   unfolding off. Attribute violations to each referring case. Preserve
+   [raw argument restrictions](GIL_Syntax/Proc.ml).
 2. **Recheck after expansion.** [Preprocessing](engine/Abstraction/LogicPreprocessing.ml)
    must check instantiated names before reduction, respecting predicate binders.
    [Normalization](engine/Abstraction/Normaliser.ml) may constrain only declared
@@ -51,7 +64,8 @@ that lookup.
    alternatives even if simplification erases a witness. Zero alternatives
    still mean false. Keep these rules local to procedure contracts.
 4. **Reuse only public facts.** Apply the following rules to direct calls
-   and `Apply` in both modes. Reject output bindings via `use_subst`.
+   and `Apply` in both modes and each member of a partial `par` call.
+   Reject output bindings via `use_subst`.
 
 ### Argument count and result at a call
 
@@ -65,10 +79,18 @@ uses. On mismatch, execute the body with the original vector if the mode's
 existing rules permit it. Otherwise report unsupported. Never widen a
 summary's domain by adapting the argument list.
 
+Partial `par` uses summaries only. In `par_f`, check every member's original
+argument count, summary eligibility and bindings before `build_args` or
+`run_par_spec`. If any member lacks a usable summary or has mismatched
+arity, report unsupported for the whole command (124). Never execute
+members sequentially or use a subset. Keep `par` outside the total fragment.
+
 [Summary matching](engine/Abstraction/PState.ml) checks PRE against these
 inputs. For each feasible completion, give the caller a fresh symbolic
-result shared by all occurrences of `ret` in that POST alternative. The
-caller must establish its claim for **every** result the public facts allow.
+result shared by all occurrences of `ret` in that POST alternative. Give
+parallel members separate fresh results and witnesses, even for repeated
+calls to the same procedure. The caller must establish its claim for
+**every** result the public facts allow.
 If POST omits `ret`, it supplies no result constraint. Never default to
 `undefined`, reuse the destination's prior value or let the caller pick a
 convenient witness. If the verifier cannot represent this result, decline
@@ -119,6 +141,13 @@ proof order. Compare with `--total --closed-entry --proc=caller`.
   only caller `unproved` for `Undefined variable: x`, exit 1. Both reports
   must be complete. Declare `x` as a formal instead. Passing `1i` proves
   the result and passing `0i` fails.
+- **Abstract location.** A helper with PRE `emp` returns `1i` and promises
+  `ret == _$l_x`. At the baseline both summary modes prove the caller's
+  `types(ret : Obj)`. Closed entry refutes it. Require the same preprocessing
+  failure and summary exclusion as for the invented input, including for
+  `_$l_#x`, a PRE occurrence or a folded predicate. With a helper returning
+  `$lobj`, both `ret == $lobj` and the typed witness above must support the
+  caller's claim.
 - **Omitted result.** A helper with PRE and POST `emp` returns `1i`.
   Summary reuse cannot prove a caller's claim of `undefined` or even `1i`.
   Executing the body proves only the latter. An explicit `ret == undefined`
@@ -129,6 +158,13 @@ proof order. Compare with `--total --closed-entry --proc=caller`.
   returns `{{ }}`. Reject summary reuse in both cases. Inlining must refute
   `{{ }}` and `{{ undefined }}`, respectively. Explicitly passing
   `undefined` to the one-parameter helper must give `{{ undefined }}`.
+- **Parallel arguments.** In partial mode repeat both mismatches with
+  `par`. Expect 124 even when only the second member has the wrong count,
+  as in `par [ok := "helper"(); ret := "helper"(1i)]` for the zero-formal
+  helper. The baseline proves `ret == {{ }}` here. Check that the exact
+  calls with zero arguments and one explicit `undefined`, respectively,
+  still prove their matching results. Expect 124 in total mode for all
+  these parallel calls.
 - **Invented final value.** After `x := 0i; ret := x` in a parameterless
   procedure, reject the bare claim `x == 1i`. An explicit final observation
   must prove `#w == 0i` and reject `#w == 1i`. Reject JavaScript
@@ -164,6 +200,7 @@ to total non-entry helpers with the formal prefix and proof-only surplus
 slots. Final-local options require a fresh total run.
 
 Recheck existing proofs and dependent callers before reuse, including
-calls with mismatched arity and POSTs that omit `ret` or mention
-reassigned formals. To preserve an intended final-value
-claim, use an explicit observation. A bare formal would check the input.
+parallel calls, calls with mismatched arity, explicit abstract locations
+and POSTs that omit `ret` or mention reassigned formals.
+To preserve an intended final-value claim, use an explicit observation.
+A bare formal would check the input.
