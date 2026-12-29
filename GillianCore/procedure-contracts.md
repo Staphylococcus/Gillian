@@ -79,6 +79,29 @@ during heap reasoning and keep them distinct from source names.
    and `Apply` in both modes and each member of a partial `par` call.
    Reject output bindings via `use_subst`.
 
+### JavaScript scope across POST alternatives
+
+[JavaScript lowering](../Gillian-JS/lib/JSLogic/JSSpec.ml) must track which
+original alternatives use the function's final scope chain before any
+simplification. Check each case separately. A global lookup alone needs
+no final scope. For a nonempty POST in a verified normal non-entry case,
+the current format supports one `verify_scope` binding for the whole case.
+
+- If every alternative needs the chain, emit the binding and check the
+  private equality on every surviving alternative.
+- If none needs it, omit the binding.
+- If only some need it, report the case as unsupported. Never drop the
+  equality, impose it on the other alternatives or publish a summary.
+
+Treat any other case that needs a final scope check its format cannot
+express as unsupported too. During verification, carry the reason to case
+selection, exclude the procedure's summary and keep its body available.
+For a selected case in isolation, exit 124 in either mode and include one
+`unknown` row with the reason in a requested total report. Standalone
+compilation must report unsupported (124). Neither path may write a weaker
+JSIL or GIL contract. Keep existing validation for explicit `verify_scope`
+metadata in GIL and overlays, including rejection of orphan witnesses.
+
 ### Argument count and result at a call
 
 [Body execution](engine/general_semantics/general/g_interpreter.ml) binds
@@ -198,6 +221,12 @@ proof order. Compare with `--total --closed-entry --proc=caller`.
   must prove `#w == 0i` and reject `#w == 1i`. Reject JavaScript
   `@post (ret == x)` for a private or undeclared `x`. With the scope check
   above, a function that sets `x` to zero and returns one fails.
+- **Mixed JavaScript POST.** Give that function
+  `@post scope(x: #value) * (ret == #value); (ret == 2)`. The baseline
+  omits `verify_scope` in both JSIL and GIL. Expect unsupported in either
+  order, even if `(0 == 1)` replaces `(ret == 2)`. With two local
+  observations, check that both share one binding. With two result-only
+  alternatives, check that neither requires one.
 - **Reassigned formal.** At the baseline both modes prove this caller via
   the summary, while total closed-entry execution refutes it.
 
@@ -230,6 +259,7 @@ slots. Final-local options require a fresh total run.
 Recheck existing proofs and dependent callers before reuse, including
 parallel calls, calls with mismatched arity, explicit abstract locations,
 predicates with undeclared names or duplicate parameters and POSTs that
-omit `ret` or mention reassigned formals.
+omit `ret` or mention reassigned formals. Recheck JavaScript cases that
+mix alternatives with and without a final scope observation.
 To preserve an intended final-value claim, use an explicit observation.
 A bare formal would check the input.
