@@ -177,6 +177,7 @@ struct
 
   let testify
       ?cases
+      ?source_case
       ?preparation_origin
       ?verifier_scope
       ?(final_locals = [])
@@ -200,10 +201,11 @@ struct
     (* Keep the same inputs fixed during normalization and matching.
        Predicate locals introduced by expansion are not caller inputs. *)
     let inputs =
-      match cases with
-      | Some inventory -> Total_cases.inputs inventory kind name id
-      | None when !Config.Verification.total -> Asrt.lvars (fst pre)
-      | None -> SS.empty
+      match cases, source_case with
+      | Some inventory, _ -> Total_cases.inputs inventory kind name id
+      | None, Some s -> LogicPreprocessing.procedure_inputs s
+      | None, None when !Config.Verification.total -> Asrt.lvars (fst pre)
+      | None, None -> SS.empty
     in
     let test_of_normalised_state id' (ss_pre, subst) =
       (if kind = Procedure then
@@ -563,7 +565,7 @@ struct
     preparing cases Procedure name id (snd sspec.ss_pre) (fun () ->
         check_final_locals sspec final_locals);
     let+ stest, sspec' =
-      testify ?cases
+      testify ?cases ~source_case:sspec
         ?preparation_origin:(Preparation_provenance.origin "procedure" name sspec)
         ?verifier_scope:sspec.ss_verifier_scope
         ~final_locals
@@ -1635,7 +1637,7 @@ struct
       (incremental : bool)
       (source_files : SourceFiles.t option) : unit Gillian_result.t =
     L.Phase.with_normal ~title:"Program verification" @@ fun () ->
-    Total_cases.with_input_names cases @@ fun () ->
+    Total_cases.with_input_names ~prog cases @@ fun () ->
     let prog = LogicPreprocessing.validate_inputs ?cases prog in
     let open ResultsDir in
     let open ChangeTracker in

@@ -80,7 +80,10 @@ during heap reasoning and keep them distinct from source names.
    Attribute an undeclared name to the original procedure case.
    [Normalization](engine/Abstraction/Normaliser.ml) treats an explicit procedure
    input set, even an empty one, as the complete store domain. Reserve original
-   logical inputs even when an expansion drops their last occurrence. Pin input
+   logical inputs before unfolding in both partial and total verification.
+   Keep each case's original inputs even when an expansion drops their last
+   occurrence. Two identical expanded PREs can bind different witnesses.
+   Keep fresh predicate locals separate from those inputs. Pin input
    values across simplification and check every resulting entry store against
    the formal and raw argument slots, including in direct verifier calls.
    Lemma parameters only seed the store. A local may occur in just one branch.

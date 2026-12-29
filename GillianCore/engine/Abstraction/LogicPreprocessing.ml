@@ -565,6 +565,24 @@ let unfold_preds (preds : (string, Pred.t) Hashtbl.t) :
     pred_dependency_info;
   (copy_preds, recursion_info)
 
+(* Without a total case inventory, remember which names came from the source
+   PRE. Unfolding can erase an argument or introduce predicate locals. Two
+   identical expanded assertions can therefore have different inputs. Keep
+   each association only as long as its immutable expansion lives. *)
+module Expanded_inputs = Ephemeron.K1.Make (struct
+  type t = Spec.st
+
+  let equal a b = a == b
+  let hash = Hashtbl.hash
+end)
+
+let expanded_inputs = Expanded_inputs.create 16
+
+let procedure_inputs (s : Spec.st) =
+  match Expanded_inputs.find_opt expanded_inputs s with
+  | Some inputs -> inputs
+  | None -> Asrt.lvars (fst s.ss_pre)
+
 let unfold_spec
     ?cases
     ?(emit_provenance = true)
@@ -616,9 +634,15 @@ let unfold_spec
       | _ :: _, [] -> ([ ([ Asrt.Pure Expr.false_ ], spec.spec_location) ], None)
       | _ -> (posts, sspec.ss_verifier_scope)
     in
-    List.map
-      (fun ss_pre -> Spec.{ sspec with ss_pre; ss_posts; ss_verifier_scope })
-      pres
+    let outputs =
+      List.map
+        (fun ss_pre -> Spec.{ sspec with ss_pre; ss_posts; ss_verifier_scope })
+        pres
+    in
+    if Option.is_none cases && Exec_mode.is_verification_exec !Config.current_exec_mode then (
+      let inputs = procedure_inputs sspec in
+      List.iter (fun s -> Expanded_inputs.replace expanded_inputs s inputs) outputs);
+    outputs
   in
   let spec_sspecs =
     let cases = if emit_provenance then cases else None in
@@ -1145,7 +1169,7 @@ let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog
   (* Direct callers may bypass both linking and case creation. *)
   if Exec_mode.is_verification_exec !Config.current_exec_mode && Option.is_none cases
   then Prog.validate_declarations prog;
-  Total_cases.with_input_names cases @@ fun () ->
+  Total_cases.with_input_names ~prog cases @@ fun () ->
   Preparation_provenance.with_preprocess prog @@ fun () ->
   validate_source_contracts ~at_source:true prog;
   let prog =

@@ -245,6 +245,48 @@ proc helper(x) { ret := x; return };
     check(legal, 0, *flags, expected={HELPER: "proved"})
 
 
+def partial_inputs():
+    # Keep predicate locals fresh even if the source uses allocator spellings.
+    collision = """pure pred P(x : Int) : types(#z : Int) * (#z == 0i);
+spec answer(y)
+[[ (y == 0i) ]] [[ (ret == 0i) ]] normal;
+[[ (y == #lvar_0) * types(#lvar_0 : Int) * (#lvar_0 == 1i) * P(y) ]]
+[[ (ret == 1i) ]] normal
+proc answer(y) { ret := 0i; return };"""
+    for witness in ["#lvar_0", "#w"]:
+        source = collision.replace("#lvar_0", witness)
+        for flags in [[], ["--no-unfold"]]:
+            check(source, 1, *flags, message="Obtained 2 symbolic tests",
+                  once=("Couldn't satisfy postcondition",))
+            check(source.replace("ret := 0i", "ret := y"), 0, *flags,
+                  message="Obtained 2 symbolic tests")
+
+    # An unused argument remains a fixed input even after Ignore becomes emp.
+    dropped = """pure pred Ignore(x) : emp;
+spec answer(y) [[ Ignore(#lvar_y) ]] [[ (ret v== #lvar_y) ]] normal
+proc answer(y) { ret := y; return };"""
+    check(dropped, 1, message="Couldn't satisfy postcondition")
+    check(dropped.replace("ret v== #lvar_y", "ret v== y"), 0)
+
+    # These cases expand to identical text. Only the first fixes #w.
+    siblings = """pure pred Ignore(x) : emp;
+spec answer(y)
+[[ Ignore(#w) ]] [[ (#w == 1i) ]] normal;
+[[ emp ]] [[ (#w == 1i) ]] normal
+proc answer(y) { ret := y; return };"""
+    check(siblings, 1, message="Obtained 2 symbolic tests",
+          once=("Couldn't satisfy postcondition",))
+    check(siblings.replace("Ignore(#w)", "Ignore(#v)"), 0,
+          message="Obtained 2 symbolic tests")
+
+    fixed = """spec answer(y)
+[[ (y v== #lvar_y) * types(#lvar_y : Int) ]] [[ (ret == #lvar_y) ]] normal
+proc answer(y) { ret := 0i; return };"""
+    for flags in [[], ["--no-unfold"]]:
+        check(fixed, 1, *flags, message="Couldn't satisfy postcondition")
+        check(fixed.replace("ret := 0i", "ret := y"), 0, *flags)
+
+
 def lemma_scope(flags):
     # Only the second expansion mentions x. Dropping it proves a false lemma.
     lemma = """pure pred P(a,b): (a == 0i), (a == 1i) * (b == 1i);
@@ -264,6 +306,7 @@ lemma Test(n) [[ P(#n,x) ]] [[ (#n == 0i) ]] [* *]"""
 
 
 if __name__ == "__main__":
+    partial_inputs()
     for flags in [[], ["--no-unfold"]]:
         lemma_scope(flags)
         interfaces(flags)
