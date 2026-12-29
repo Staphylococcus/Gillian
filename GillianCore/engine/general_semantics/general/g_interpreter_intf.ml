@@ -50,6 +50,7 @@ module type S = sig
       next_idx : int;
       loop_ids : string list;
       branch_count : int;
+      arity_fallback : bool;
       prev_cmd_report_id : Logging.Report_id.t option;
       branch_case : Branch_case.t option;
       branch_path : Branch_case.path;
@@ -76,6 +77,7 @@ module type S = sig
       next_idx : int;
       loop_ids : string list;
       branch_count : int;
+      arity_fallback : bool;
       branch_path : Branch_case.path;
       prev_cmd_report_id : Logging.Report_id.t option;
       loc : Location.t option;

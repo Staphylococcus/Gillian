@@ -245,6 +245,154 @@ proc helper(x) { ret := x; return };
     check(legal, 0, *flags, expected={HELPER: "proved"})
 
 
+def call_forms(name, args):
+    tail = ", " + args if args else ""
+    return [f'"{name}"({args})', f'apply({{{{ "{name}"{tail} }}}})']
+
+
+def arity(flags):
+    mismatch = "helper requires exact call arity"
+    for formal, args, adapted in [("", "1i", ""), ("x", "", "undefined")]:
+        helper = f"""spec helper({formal}) [[ emp ]] [[ (ret == {{{{ {formal} }}}}) ]] normal
+proc helper({formal}) {{ ret := args; return }};
+"""
+
+        def program(command, claim):
+            return helper + f"""spec caller() [[ emp ]] [[ (ret == {{{{ {claim} }}}}) ]] normal
+proc caller() {{ {command}; return }};
+"""
+
+        for wrong, exact in zip(call_forms("helper", args), call_forms("helper", adapted)):
+            call = f"ret := {wrong}"
+            for mode in [[], ["--total", ORDER]]:
+                check(program(call, adapted), 124, *flags, *mode, message=mismatch)
+                check(program(f"ret := {exact}", adapted), 0, *flags, *mode)
+            # A real body pads missing formals, but args sees the original vector.
+            for command, mode in [("symb_exec; " + call, []),
+                                  (call, ["--total", "--closed-entry", "--proc=caller"])]:
+                check(program(command, args), 0, *flags, *mode)
+                check(program(command, adapted), 1, *flags, *mode,
+                      message="Couldn't satisfy postcondition")
+
+        def parallel(second):
+            return program(f'par [ok := "helper"({adapted}); ret := "helper"({second})]',
+                           adapted)
+
+        check(parallel(args), 124, *flags, message=mismatch)
+        check(parallel(adapted), 0, *flags, message="All specs succeeded")
+        check(parallel(adapted), 124, *flags, "--total",
+              message="operation outside the totality fragment")
+
+
+def incomplete_arity(flags):
+    contract = """incomplete spec helper(x)
+[[ (x == 0i) ]] [[ (ret == {{ x }}) ]] normal
+"""
+    body = "proc helper(x) { ret := args; return };\n"
+    caller = """spec caller() [[ emp ]] [[ (ret == {{ CLAIM }}) ]] normal
+proc caller() { ret := CALL; return };
+"""
+    # A surplus call can satisfy the PRE after truncation. Never try that
+    # summary, even when it would succeed on the adapted arguments.
+    mismatch = "helper requires exact call arity"
+    for args, adapted in [("", "undefined"), ("1i, 2i", "1i"), ("0i, 2i", "0i")]:
+        for call in call_forms("helper", args):
+            proof = caller.replace("CALL", call)
+            check(contract + body + proof.replace("CLAIM", args), 0, *flags)
+            check(contract + body + proof.replace("CLAIM", adapted), 1, *flags,
+                  message="Couldn't satisfy postcondition")
+            check("axiomatic " + contract + proof.replace("CLAIM", adapted),
+                  124, *flags, message=mismatch)
+        par = f'par [ok := "helper"(0i); ret := "helper"({args})]'
+        check(contract + body + caller.replace("ret := CALL", par).replace("CLAIM", adapted),
+              124, *flags, message=mismatch)
+
+    # Exact calls still use the existing fallback when the PRE fails.
+    for call in call_forms("helper", "1i"):
+        check(contract + body + caller.replace("CALL", call).replace("CLAIM", "1i"),
+              0, *flags)
+
+    recursive = contract.replace("{{ x }}", "{{ }}") + """proc helper(x) {
+  goto [x == 0i] step done;
+step: ret := "helper"(); return;
+done: ret := args; return
+};"""
+    check(recursive, 0, *flags)
+    cycle = contract + 'proc helper(x) { ret := "helper"(0i, 2i); return };'
+    check(cycle, 124, *flags, message="incomplete summary fallback exhausted")
+
+
+def fallback_budget(flags):
+    # Each successful id summary consumes one branch. The default limit is
+    # 100. Exhaustion can happen in the helper or after it returns.
+    source = """spec id() [[ emp ]] [[ (ret == 1i) ]] normal
+proc id() { ret := 1i; return };
+incomplete spec helper(x) [[ (x == DEPTH) ]] [[ (ret == {{ x }}) ]] normal
+proc helper(x) {
+  a := args; goto [a == {{ DEPTH }}] done step;
+step: goto [x i> 0i] recurse done;
+recurse: y := "id"(); z := "helper"(x i- 1i, 1i);
+done: ret := args; return
+};
+spec caller() [[ emp ]] [[ (ret == {{ 999i }}) ]] normal
+proc caller() { ret := "helper"(DEPTH, 1i); AFTER return };"""
+    near_limit = source.replace("DEPTH", "99i")
+    check(near_limit.replace("AFTER", ""), 1, *flags,
+          message="Couldn't satisfy postcondition")
+    for program in [source.replace("DEPTH", "100i").replace("AFTER", ""),
+                    near_limit.replace("AFTER", 'y := "id"();')]:
+        check(program, 124, *flags, message="branch budget exhausted after incomplete summary fallback")
+
+
+def recursive_arity(flags):
+    source = """spec count(n)
+[[ (n == #n) * types(#n : Int) * (0i i<= #n) ]]
+[[ (ret == {{ n }}) ]] variant(n) normal
+proc count(n) {
+  goto [n i> 0i] step done;
+step: tmp := CALL;
+done: ret := args; return
+};"""
+    raw = source.replace("spec count(n)", 'spec count(n) raw_args("n", "extra")')
+    raw = raw.replace("ret == {{ n }}", "ret == {{ n, extra }}")
+    for program, missing, extra, suffix in [
+        (source, "", "n, true", ""),
+        (raw, "n", "n, true, true", ", true"),
+    ]:
+        # A wrong count takes precedence over a nondecreasing rank.
+        for args in [missing, extra]:
+            for call in call_forms("count", args):
+                check(program.replace("CALL", call), 124, *flags, "--total",
+                      message="count requires exact call arity")
+        for call in call_forms("count", "n i- 1i" + suffix):
+            check(program.replace("CALL", call), 0, *flags, "--total",
+                  message="All total procedure specs succeeded")
+        for call in call_forms("count", "n" + suffix):
+            check(program.replace("CALL", call), 1, *flags, "--total",
+                  message="variant is not a strictly smaller natural integer")
+
+
+def raw_arity(flags):
+    helper = """spec helper(x) raw_args("x", "extra")
+[[ (extra == #n) * types(#n : Int) ]] [[ (ret == {{ x, #n }}) ]] normal
+proc helper(x) { ret := args; return };
+"""
+    caller = """spec caller() [[ emp ]] [[ (ret == {{ undefined, 1i }}) ]] normal
+proc caller() { ret := CALL; return };
+"""
+    for args in ["undefined", "undefined, 1i, true", "undefined, 1i"]:
+        exact = args == "undefined, 1i"
+        for call in call_forms("helper", args):
+            check(helper + caller.replace("CALL", call), 0 if exact else 124,
+                  *flags, "--total", ORDER, message="All total procedure specs succeeded"
+                  if exact else "helper requires exact call arity")
+    reason = "raw argument interfaces require total verification of a non-entry helper"
+    check(helper, 124, *flags, message=reason)
+    check(helper.replace("helper", "main"), 124, *flags, "--total", message=reason)
+    check(helper, 124, *flags, "--total", "--closed-initializer=helper",
+          message="closed entry/initializer cannot declare raw argument inputs")
+
+
 def partial_inputs():
     # Keep predicate locals fresh even if the source uses allocator spellings.
     collision = """pure pred P(x : Int) : types(#z : Int) * (#z == 0i);
@@ -334,6 +482,11 @@ if __name__ == "__main__":
     partial_inputs()
     partial_equalities()
     for flags in [[], ["--no-unfold"]]:
+        arity(flags)
+        incomplete_arity(flags)
+        fallback_budget(flags)
+        recursive_arity(flags)
+        raw_arity(flags)
         lemma_scope(flags)
         interfaces(flags)
         scopes(flags)
