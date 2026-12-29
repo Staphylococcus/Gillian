@@ -61,11 +61,21 @@ module Make (Annot : Annot.S) = struct
       in
       compilation_error msg
 
+  (* The parser adds declarations left to right. Iteration visits the newest
+     binding first, so reinserting once restores source order for each name. *)
+  let ordered_preds transform preds =
+    let ordered = Hashtbl.create Config.small_tbl_size in
+    Hashtbl.iter
+      (fun name pred -> Hashtbl.add ordered name (transform name pred))
+      preds;
+    ordered
+
   let parse_eprog_from_string str : parsing_result Gillian_result.t =
     let+ labeled_prog, init_data =
       parse_from_string GIL_Parser.gmain_target str
     in
-    { labeled_prog; init_data }
+    let preds = ordered_preds (fun _ pred -> pred) labeled_prog.preds in
+    { labeled_prog = { labeled_prog with preds }; init_data }
 
   let get_callees (proc : ('a, 'b) Proc.t) : string list =
     Array.to_list proc.proc_body
@@ -92,19 +102,15 @@ module Make (Annot : Annot.S) = struct
     procs'
 
   let trans_preds preds path internal_file =
-    let preds' = Hashtbl.create Config.small_tbl_size in
-    let () =
-      Hashtbl.iter
-        (fun name (pred : Pred.t) ->
-          let pred_source_path =
-            if SS.mem name !Parser_state.preds_with_no_paths then None
-            else Some path
-          in
-          let pred_internal = pred.pred_internal || internal_file in
-          Hashtbl.add preds' name { pred with pred_source_path; pred_internal })
-        preds
-    in
-    preds'
+    ordered_preds
+      (fun name (pred : Pred.t) ->
+        let pred_source_path =
+          if SS.mem name !Parser_state.preds_with_no_paths then None
+          else Some path
+        in
+        let pred_internal = pred.pred_internal || internal_file in
+        { pred with pred_source_path; pred_internal })
+      preds
 
   let trans_lemmas lemmas path internal_file =
     let lemmas' = Hashtbl.create Config.small_tbl_size in
@@ -246,7 +252,15 @@ module Make (Annot : Annot.S) = struct
     in
     let id x = x in
     combine prog.procs other_prog.procs transform_proc "procedure";
-    combine prog.preds other_prog.preds id "predicate";
+    (* Precedence chooses a file, not a clause. Restore the source table's
+       binding order since [add] prepends and [find_all] returns newest first. *)
+    Hashtbl.iter
+      (fun name _ ->
+        if not (Hashtbl.mem prog.preds name) then
+          Hashtbl.find_all other_prog.preds name
+          |> List.rev
+          |> List.iter (Hashtbl.add prog.preds name))
+      other_prog.preds;
     combine prog.only_specs other_prog.only_specs id "spec-only procedure";
     combine prog.lemmas other_prog.lemmas id "lemmas";
     combine prog.macros other_prog.macros id "macro";
@@ -258,6 +272,15 @@ module Make (Annot : Annot.S) = struct
       (other_imports :
         (string * (string -> (annot, string) Prog.t Gillian_result.t)) list) :
       unit Gillian_result.t =
+    (* Check each unit before precedence can hide ambiguous declarations. *)
+    let check_unit prog =
+      Gillian_result.try_ (fun () ->
+          (match !Config.current_exec_mode with
+          | Verification -> Prog.validate_declarations prog
+          | BiAbduction -> Prog.validate_predicate_headers prog.preds
+          | Concrete | Symbolic -> ());
+          Ok ())
+    in
     let rec resolve imports added_imports =
       match imports with
       | [] -> Ok ()
@@ -266,11 +289,13 @@ module Make (Annot : Annot.S) = struct
             let* imported_prog =
               fetch_imported_prog file ?rel:prog_path other_imports
             in
+            let* () = check_unit imported_prog in
             let () = extend_program program imported_prog should_verify in
             let new_added_imports = SS.add file added_imports in
             resolve (rest @ imported_prog.imports) new_added_imports
           else resolve rest added_imports
     in
+    let* () = check_unit program in
     resolve program.imports SS.empty
 
   let eprog_to_prog ?prog_path ~other_imports ext_program =

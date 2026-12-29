@@ -99,6 +99,7 @@ CLI and internal controls with Python 3 and the usual build dependencies.
 
 ```sh
 python3 -B Gillian-JS/regressions/total-report/run.py _build/default/Gillian-JS/bin/gillian_js.exe
+python3 -B Gillian-JS/regressions/total-report/declaration_linking.py _build/default/Gillian-JS/bin/gillian_js.exe
 dune exec GillianCore/test/run_tests.exe -- test "Total cases|Total witnesses|Total report"
 ```
 

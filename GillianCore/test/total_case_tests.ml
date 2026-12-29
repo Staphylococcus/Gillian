@@ -298,6 +298,183 @@ proc a_independent() { ret := 0i; return };
     -> ()
   | _ -> Alcotest.fail "unsupported call or unrelated proof misclassified"
 
+let imported_predicate_clauses () =
+  with_total [ "answer" ] @@ fun () ->
+  Closed_entry.with_temp_directory @@ fun root ->
+  let check file clauses expected =
+    let path = Filename.concat root file in
+    Closed_entry.write_file path clauses;
+    let prog = program (Fmt.str "import verify %S;\n%s" path answer) in
+    let names (p : Pred.t) =
+      List.concat_map (fun (_, a) -> Containers.SS.elements (Asrt.pvars a))
+        p.pred_definitions
+    in
+    Alcotest.(check (list (list string))) "all clauses in source order"
+      expected (List.map names (Hashtbl.find_all prog.preds "P"));
+    (* Check visibility at the linking boundary, before PRE validation. *)
+    Alcotest.check_raises "the predicate checker sees the free variable"
+      (Failure "Undefined variable x in the definition of predicate P.")
+      (fun () -> Pred.check_pvars prog.preds)
+  in
+  check "first.gil" "pred P(): (x == 1i); pred P(): emp;" [ [ "x" ]; [] ];
+  check "last.gil" "pred P(): emp; pred P(): (x == 1i);" [ []; [ "x" ] ]
+
+let sibling_source_order () =
+  with_total [ "answer" ] @@ fun () ->
+  Closed_entry.with_temp_directory @@ fun root ->
+  let values (p : Pred.t) =
+    List.map
+      (fun (_, a) ->
+        match List.find_opt (function Asrt.Pure _ -> true | _ -> false) a with
+        | Some (Pure (BinOp (PVar _, Equal, Lit (Int i)))) -> Z.to_int i
+        | _ -> Alcotest.fail "missing predicate alternative")
+      p.pred_definitions
+  in
+  let check source expected =
+    let path = Filename.concat root "local.gil" in
+    Closed_entry.write_file path source;
+    let parsed = Result.get_ok (Parser.parse_eprog_from_file path) in
+    let file =
+      Result.get_ok (Parser.eprog_to_prog ~other_imports:[] parsed.labeled_prog)
+    in
+    List.iter
+      (fun (kind, prog) ->
+        Alcotest.(check (list int)) (kind ^ " before joining") expected
+          (Hashtbl.find_all prog.Prog.preds "P" |> List.concat_map values);
+        let joined = Engine.LogicPreprocessing.preprocess prog false in
+        Alcotest.(check (list int)) (kind ^ " after joining") expected
+          (values (Prog.get_pred_exn joined "P")))
+      [ ("file", file); ("string", program source) ]
+  in
+  let a = "pred P(x): (x == 0i), (x == 1i);\n" in
+  let b = "pred P(y): (y == 2i);\n" in
+  check (a ^ b ^ answer) [ 0; 1; 2 ];
+  check (b ^ a ^ answer) [ 2; 0; 1 ]
+
+let direct_sibling_proofs () =
+  let a = "pred P(x): (x == 1i);\n" and b = "pred P(y): (y == 0i);\n" in
+  let verify clauses claim =
+    with_total [ "answer" ] @@ fun () ->
+    Closed_entry.with_temp_directory @@ fun root ->
+    let path = Filename.concat root "library.gil" in
+    Closed_entry.write_file path clauses;
+    let prog =
+      program (Fmt.str {|
+import verify %S;
+spec answer(x) [[ P(x) ]] [[ (ret == %s) ]] normal
+proc answer(x) { unfold P(x); ret := x; return };
+|} path claim)
+    in
+    let result =
+      Gillian_result.try_ @@ fun () ->
+      Prog_env.using_prog prog @@ fun () ->
+      V.verify_prog ~init_data:() prog false None
+    in
+    match (claim, result) with
+    | "x", Ok () -> ()
+    | "x", Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+    | _, Error (AnalysisFailures [ diagnostic ]) ->
+        Alcotest.(check string) "both alternatives contribute"
+          "Couldn't satisfy postcondition" diagnostic.msg
+    | _, Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+    | _, Ok () -> Alcotest.failf "falsely proved ret == %s" claim
+  in
+  List.iter
+    (fun clauses -> List.iter (verify clauses) [ "0i"; "1i"; "x" ])
+    [ a ^ b; b ^ a ]
+
+let direct_sibling_plans () =
+  with_total [ "answer" ] @@ fun () ->
+  let a = "pure pred P(x): (x == 1i);" and b = "nounfold pred P(y): (y == 0i);" in
+  let plans prog = Result.get_ok (Engine.MP.init_preds prog.Prog.preds) in
+  let check table =
+    let p = (Engine.MP.get_pred_def table "P").pred in
+    Alcotest.(check bool) "keep nounfold" true p.pred_nounfold;
+    Alcotest.(check bool) "require unanimous purity" false p.pred_pure;
+    Alcotest.(check int) "one plan covers both clauses" 2
+      (List.length p.pred_definitions)
+  in
+  List.iter
+    (fun (first, last) ->
+      let prog = program (first ^ last ^ answer) in
+      check (plans prog);
+      List.iter
+        (fun preds_tbl ->
+          let planned = Engine.MP.init_prog ?preds_tbl prog in
+          check planned.preds;
+          Alcotest.(check int) "runtime sees the same alternatives" 2
+            (List.length (Prog.get_pred_exn planned.prog "P").pred_definitions))
+        [ None; Some (plans (program first)) ];
+      Alcotest.(check int) "preserve caller's raw table" 2
+        (List.length (Hashtbl.find_all prog.preds "P")))
+    [ (a, b); (b, a) ]
+
+let duplicate_axioms () =
+  with_total [ "answer" ] @@ fun () ->
+  let prog =
+    program ("axiomatic spec answer() [[ emp ]] [[ emp ]] normal\n" ^ answer)
+  in
+  Hashtbl.add prog.only_specs "answer" (Hashtbl.find prog.only_specs "answer");
+  let reject f =
+    match Gillian_result.try_ f with
+    | Error (CompilationError { msg; _ }) ->
+        Alcotest.(check string) "duplicate declaration"
+          "Duplicate axiomatic specification for answer" msg
+    | Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+    | Ok () -> Alcotest.fail "accepted ambiguous axiom"
+  in
+  let before f = reject (fun () -> ignore (f ()); Ok ()) in
+  before (fun () -> Cases.create prog);
+  before (fun () -> V.Debug.prepare_tests_for_prog ~init_data:() prog);
+  before (fun () -> V.Debug.get_tests_for_prog ~init_data:() prog);
+  before (fun () -> V.init_proc ~init_data:() prog "answer");
+  reject (fun () ->
+      Prog_env.using_prog prog @@ fun () ->
+      V.verify_prog ~init_data:() prog false None)
+
+let conflicting_predicate_arities () =
+  with_total [ "answer" ] @@ fun () ->
+  let prog = program ("pred P(): emp;\n" ^ answer) in
+  let other = program "pred P(x): (x == 0i);" in
+  let located = Prog.get_pred_exn other "P" in
+  let unlocated = { (Prog.get_pred_exn prog "P") with pred_loc = None } in
+  Hashtbl.replace prog.preds "P" unlocated;
+  let prog = Prog.add_pred prog located in
+  let reject f =
+    match Gillian_result.try_ (fun () -> ignore (f ()); Ok ()) with
+    | Error (CompilationError { msg; loc; _ }) ->
+        Alcotest.(check bool) "use the available sibling location" true
+          (Option.is_some loc && loc = located.pred_loc);
+        Alcotest.(check string) "conflicting predicate declarations"
+          "Incompatible arities for predicate P: 0 and 1" msg
+    | Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+    | Ok () -> Alcotest.fail "accepted incompatible predicate arities"
+  in
+  reject (fun () -> Cases.create prog);
+  reject (fun () -> Engine.MP.init_preds prog.preds);
+  reject (fun () -> Engine.MP.init_prog prog);
+  reject (fun () -> Engine.LogicPreprocessing.preprocess prog true)
+
+let sibling_modifiers () =
+  with_total [ "answer" ] @@ fun () ->
+  let a = "pure pred P(x): (x == 0i);" in
+  let b = "nounfold pred P(y): (y == 1i);" in
+  List.iter
+    (fun source ->
+      let raw = program source in
+      Hashtbl.filter_map_inplace
+        (fun _ (p : Pred.t) ->
+          Some { p with pred_internal = p.pred_pure; pred_normalised = p.pred_pure })
+        raw.preds;
+      let prog = Engine.LogicPreprocessing.preprocess raw false in
+      let p = Prog.get_pred_exn prog "P" in
+      Alcotest.(check bool) "retain nounfold" true p.pred_nounfold;
+      Alcotest.(check bool) "require unanimous purity" false p.pred_pure;
+      Alcotest.(check bool) "track public dependencies" false p.pred_internal;
+      Alcotest.(check bool) "retain scope checks" false p.pred_normalised;
+      Alcotest.(check int) "both clauses" 2 (List.length p.pred_definitions))
+    [ a ^ b; b ^ a ]
+
 let failed_normalization () =
   with_total [ "answer" ] @@ fun () ->
   let slots, result =
@@ -1771,6 +1948,13 @@ proc answer(y) { ret := y; return };
       ("contradiction without unfolding", contradiction false);
       ("unproved support", support "emp");
       ("vacuous support", support "(0i == 1i)");
+      ("imported predicate clauses retain source order", imported_predicate_clauses);
+      ("duplicate axioms before case selection", duplicate_axioms);
+      ("conflicting predicate arities in direct input", conflicting_predicate_arities);
+      ("sibling predicate modifiers", sibling_modifiers);
+      ("local sibling source order", sibling_source_order);
+      ("direct verification covers imported siblings", direct_sibling_proofs);
+      ("direct plans cover all siblings", direct_sibling_plans);
       ("raised normalization failure", failed_normalization);
       ("invalid final local", failed_final_local);
       ("failed middle matching plan", failed_plan);

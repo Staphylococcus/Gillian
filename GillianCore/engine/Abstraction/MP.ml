@@ -1096,7 +1096,7 @@ let init_lemmas (preds : (string, int list) Hashtbl.t) (lemmas : Lemma.t list) :
     Ok u_lemmas
   with MPError e -> Error e
 
-let init_preds (preds : (string, Pred.t) Hashtbl.t) :
+let plan_preds (preds : (string, Pred.t) Hashtbl.t) :
     ((string, pred) Hashtbl.t, err) result =
   let u_preds = Hashtbl.create Config.medium_tbl_size in
   let pred_ins =
@@ -1156,8 +1156,18 @@ let init_preds (preds : (string, Pred.t) Hashtbl.t) :
     Ok u_preds
   with MPError e -> Error e
 
+let init_preds preds =
+  plan_preds (LogicPreprocessing.predicates_for_planning preds)
+
 let init_prog ?preds_tbl ?selected_total_procs
     ?(unavailable = (SS.empty, SS.empty)) (prog : ('a, int) Prog.t) : 'a prog =
+  (* Runtime predicate lookups and matching plans must see the same join.
+     Plans supplied for a raw table may cover only one of its declarations. *)
+  let preds = LogicPreprocessing.predicates_for_planning prog.preds in
+  let prog, preds_tbl =
+    if preds == prog.preds then (prog, preds_tbl)
+    else ({ prog with preds }, None)
+  in
   let res =
     let open Syntaxes.Result in
     let all_specs : Spec.t list =
@@ -1188,7 +1198,7 @@ let init_prog ?preds_tbl ?selected_total_procs
     let* preds =
       match preds_tbl with
       | Some preds_tbl -> Ok preds_tbl
-      | None -> init_preds prog.preds
+      | None -> plan_preds prog.preds
     in
     let pred_ins =
       Hashtbl.fold

@@ -761,17 +761,8 @@ let unfold_proc
   in
   { proc with proc_spec = new_spec; proc_body = new_body }
 
-let explicit_param_types
-    (procs : (string, ('a, int) Proc.t) Hashtbl.t)
-    (preds : (string, Pred.t) Hashtbl.t)
-    (lemmas : (string, Lemma.t) Hashtbl.t) :
-    (string, ('a, int) Proc.t) Hashtbl.t
-    * (string, Pred.t) Hashtbl.t
-    * (string, Lemma.t) Hashtbl.t =
+let type_and_join_predicates preds =
   let copy_preds = Hashtbl.create small_tbl_size in
-  let copy_procs = Hashtbl.create small_tbl_size in
-  let copy_lemmas = Hashtbl.create small_tbl_size in
-
   let join_preds (pred1 : Pred.t) (pred2 : Pred.t) : Pred.t =
     L.tmi (fun fmt -> fmt "Join preds: %s, %s" pred1.pred_name pred2.pred_name);
     if
@@ -802,7 +793,16 @@ let explicit_param_types
               (oid, SVal.SSubst.substitute_asrt subst ~partial:true a))
             pred2.pred_definitions
       in
-      { pred1 with pred_definitions = defs }
+      (* A single clause can forbid automatic unfolding. Duplication and
+         exemptions from tracking or scope checks require unanimous consent. *)
+      {
+        pred1 with
+        pred_definitions = defs;
+        pred_nounfold = pred1.pred_nounfold || pred2.pred_nounfold;
+        pred_pure = pred1.pred_pure && pred2.pred_pure;
+        pred_internal = pred1.pred_internal && pred2.pred_internal;
+        pred_normalised = pred1.pred_normalised && pred2.pred_normalised;
+      }
   in
 
   (* Explicit Parameter Types *)
@@ -826,6 +826,19 @@ let explicit_param_types
       | Failure reason ->
           raise (Failure ("Error in predicate " ^ name ^ ": " ^ reason)))
     preds;
+
+  copy_preds
+
+let explicit_param_types
+    (procs : (string, ('a, int) Proc.t) Hashtbl.t)
+    (preds : (string, Pred.t) Hashtbl.t)
+    (lemmas : (string, Lemma.t) Hashtbl.t) :
+    (string, ('a, int) Proc.t) Hashtbl.t
+    * (string, Pred.t) Hashtbl.t
+    * (string, Lemma.t) Hashtbl.t =
+  let copy_preds = type_and_join_predicates preds in
+  let copy_procs = Hashtbl.create small_tbl_size in
+  let copy_lemmas = Hashtbl.create small_tbl_size in
 
   Hashtbl.iter
     (fun name (proc : ('a, int) Proc.t) ->
@@ -976,7 +989,89 @@ let validate_source_posts (spec : Spec.t) =
          ~in_target:spec.spec_name ?loc:spec.spec_location
          ("Specification without post-condition for function " ^ spec.spec_name))
 
+let restrict_total_predicates preds =
+  (* User facts and purity annotations are proof hints, not axioms for total
+     verification. Keep definitions unchanged. Parameter type facts added below
+     are justified by the same types explicitly added to every definition. *)
+  (if !Config.Verification.total then
+     let resource_free root =
+       (* Type elaboration joins sibling declarations. Check every reachable
+          clause before giving that join (or an alias) permission to duplicate. *)
+       let seen = ref SS.empty in
+       let rec visit name =
+         if SS.mem name !seen then true
+         else (
+           seen := SS.add name !seen;
+           match Hashtbl.find_all preds name with
+           | [] -> false
+           | declarations -> List.for_all check_declaration declarations)
+       and check_declaration (pred : Pred.t) =
+         not pred.pred_abstract
+         && Option.is_none pred.pred_guard
+         && List.for_all
+              (fun (_, definition) -> List.for_all check_atom definition)
+              pred.pred_definitions
+       and check_atom = function
+         | Asrt.Emp | Pure _ | Types _ -> true
+         | CorePred (name, _, _) ->
+             Option.fold ~none:false ~some:visit (Asrt.as_user_pred_name name)
+         | Wand _ -> false
+       in
+       visit root
+     in
+     Hashtbl.filter_map_inplace
+       (fun name (pred : Pred.t) ->
+         Some
+           {
+             pred with
+             Pred.pred_facts = [];
+             pred_pure = pred.pred_pure && resource_free name;
+           })
+       preds)
+
+let domain_visitor preds' =
+  object
+    inherit [_] Visitors.endo
+
+    method! visit_assertion () a =
+      (* Invariants and macro assertions need the same declared predicate
+         parameter types already elaborated in specs and definitions. *)
+      let a =
+        match Pred.extend_asrt_pred_types preds' a with
+        | Ok a -> a
+        | Error msg ->
+            raise
+              (Gillian_result.Exc.analysis_failure ~is_preprocessing:true
+                 msg)
+      in
+      Totality.preserve_assertion_domains a
+  end
+
+(* Raw matching-plan clients can bypass preprocessing. Only elaborate tables
+   that still contain siblings. Re-elaborating a prepared table would duplicate
+   type facts and domain checks. Never change the caller's raw declarations. *)
+let predicates_for_planning preds =
+  let has_siblings name =
+    match Hashtbl.find_all preds name with _ :: _ :: _ -> true | _ -> false
+  in
+  if not (Seq.exists has_siblings (Hashtbl.to_seq_keys preds)) then preds
+  else (
+    Prog.validate_predicate_headers preds;
+    let preds = Hashtbl.copy preds in
+    restrict_total_predicates preds;
+    let joined = type_and_join_predicates preds in
+    (if !Config.Verification.total then (
+       let preserve = domain_visitor joined in
+       Hashtbl.filter_map_inplace
+         (fun _ p -> Some (preserve#visit_pred () p))
+         joined));
+    add_closing_tokens joined;
+    joined)
+
 let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
+  (* Direct callers may bypass both linking and case creation. *)
+  if Exec_mode.is_verification_exec !Config.current_exec_mode && Option.is_none cases
+  then Prog.validate_declarations prog;
   Total_cases.with_input_names cases @@ fun () ->
   Preparation_provenance.with_preprocess prog @@ fun () ->
   (* Unfolding can discard an entire case when its precondition is infeasible. *)
@@ -1007,41 +1102,7 @@ let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog
     onlyspecs;
   InadmissibleOrigin.prepare preds;
 
-  (* User facts and purity annotations are proof hints, not axioms for total
-     verification. Keep definitions unchanged. Parameter type facts added below
-     are justified by the same types explicitly added to every definition. *)
-  (if !Config.Verification.total then
-     let rec resource_free seen name =
-       if SS.mem name seen then true
-       else
-         match Hashtbl.find_opt preds name with
-         | None -> false
-         | Some pred
-           when pred.Pred.pred_abstract || Option.is_some pred.pred_guard ->
-             false
-         | Some pred ->
-             let seen = SS.add name seen in
-             List.for_all
-               (fun (_, definition) ->
-                 List.for_all
-                   (function
-                     | Asrt.Emp | Pure _ | Types _ -> true
-                     | CorePred (name, _, _) ->
-                         Option.fold ~none:false ~some:(resource_free seen)
-                           (Asrt.as_user_pred_name name)
-                     | Wand _ -> false)
-                   definition)
-               pred.pred_definitions
-     in
-     Hashtbl.filter_map_inplace
-       (fun name (pred : Pred.t) ->
-         Some
-           {
-             pred with
-             Pred.pred_facts = [];
-             pred_pure = pred.pred_pure && resource_free SS.empty name;
-           })
-       preds);
+  restrict_total_predicates preds;
 
   let procs', preds', lemmas' = explicit_param_types procs preds lemmas in
   InadmissibleOrigin.record_table "typed" preds';
@@ -1058,24 +1119,7 @@ let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog
      unused argument or reduction can erase a partial subexpression. *)
   let () =
     if !Config.Verification.total then (
-      let preserve =
-        object
-          inherit [_] Visitors.endo
-
-          method! visit_assertion () a =
-            (* Invariants and macro assertions need the same declared predicate
-               parameter types already elaborated in specs and definitions. *)
-            let a =
-              match Pred.extend_asrt_pred_types preds' a with
-              | Ok a -> a
-              | Error msg ->
-                  raise
-                    (Gillian_result.Exc.analysis_failure ~is_preprocessing:true
-                       msg)
-            in
-            Totality.preserve_assertion_domains a
-        end
-      in
+      let preserve = domain_visitor preds' in
       Hashtbl.filter_map_inplace
         (fun _ p -> Some (preserve#visit_proc () p))
         procs';
