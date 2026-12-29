@@ -1570,6 +1570,7 @@ struct
   let init_proc ~(init_data : SPState.init_data) (prog : prog_t) proc_name :
       SAInterpreter.result_t SAInterpreter.cont_func list =
     L.Phase.with_normal ~title:"Program verification" @@ fun () ->
+    Prog.validate_declarations prog;
     (* Analyse all procedures and lemmas *)
     let procs_to_verify = SS.of_list (Prog.get_noninternal_proc_names prog) in
     let lemmas_to_verify = SS.of_list (Prog.get_noninternal_lemma_names prog) in
@@ -1607,6 +1608,7 @@ struct
       (source_files : SourceFiles.t option) : unit Gillian_result.t =
     L.Phase.with_normal ~title:"Program verification" @@ fun () ->
     Total_cases.with_input_names cases @@ fun () ->
+    Prog.validate_declarations prog;
     let open ResultsDir in
     let open ChangeTracker in
     if !Config.Verification.proof_final_locals <> [] &&
@@ -1687,6 +1689,7 @@ struct
 
   module Debug = struct
     let prepare_tests_for_prog ~init_data (prog : prog_t) =
+      Prog.validate_declarations prog;
       let procedures = SS.of_list (Prog.get_noninternal_proc_names prog) in
       let lemmas = SS.of_list (Prog.get_noninternal_lemma_names prog) in
       let procedures, lemmas = select_procs_and_lemmas
@@ -1696,6 +1699,7 @@ struct
       List.length procedure_tests, List.length lemma_tests
 
     let get_tests_for_prog ~init_data (prog : prog_t) =
+      Prog.validate_declarations prog;
       let open Syntaxes.Option in
       let ipreds = MP.init_preds prog.preds in
       let preds = Result.get_ok ipreds in

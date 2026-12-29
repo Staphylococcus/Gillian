@@ -48,10 +48,17 @@ during heap reasoning and keep them distinct from source names.
    callable declarations, [checked overlays](../Gillian-JS/lib/Compiler/JS2GIL_ParserAndCompiler.ml)
    and direct verifier inputs. Reject duplicate inputs and reserve `ret` for
    the result. Preserve [raw argument restrictions](GIL_Syntax/Proc.ml).
+   Declare each axiomatic specification once per file. Put multiple cases
+   under one header. A body can coexist with an axiom. When a body has
+   its own contract, total verification uses that contract's cases.
 2. **Check predicate scope before substitution.** From each PRE and POST,
    follow predicate calls transitively, even with unfolding off. Visit each
    source declaration once per traversal to handle cycles. Complete these
    checks before joining declarations, dropping facts or expanding calls.
+   Keep all clauses in source order from the first file that defines the
+   predicate, giving local definitions precedence. Within each verification
+   unit, [declaration checks](GIL_Syntax/Prog.ml) reject conflicting predicate
+   arities and duplicate axioms before case allocation (compilation error, 2).
    Require unique names across each declaration's full
    [parameter list](GIL_Syntax/Pred.ml), including inputs and outputs
    together. Calls may repeat arguments.

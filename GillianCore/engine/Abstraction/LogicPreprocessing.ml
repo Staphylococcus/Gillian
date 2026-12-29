@@ -977,6 +977,9 @@ let validate_source_posts (spec : Spec.t) =
          ("Specification without post-condition for function " ^ spec.spec_name))
 
 let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
+  (* Direct callers may bypass both linking and case creation. *)
+  if Exec_mode.is_verification_exec !Config.current_exec_mode && Option.is_none cases
+  then Prog.validate_declarations prog;
   Total_cases.with_input_names cases @@ fun () ->
   Preparation_provenance.with_preprocess prog @@ fun () ->
   (* Unfolding can discard an entire case when its precondition is infeasible. *)

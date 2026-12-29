@@ -298,6 +298,66 @@ proc a_independent() { ret := 0i; return };
     -> ()
   | _ -> Alcotest.fail "unsupported call or unrelated proof misclassified"
 
+let imported_predicate_clauses () =
+  with_total [ "answer" ] @@ fun () ->
+  Closed_entry.with_temp_directory @@ fun root ->
+  let check file clauses expected =
+    let path = Filename.concat root file in
+    Closed_entry.write_file path clauses;
+    let prog = program (Fmt.str "import verify %S;\n%s" path answer) in
+    let names (p : Pred.t) =
+      List.concat_map (fun (_, a) -> Containers.SS.elements (Asrt.pvars a))
+        p.pred_definitions
+    in
+    Alcotest.(check (list (list string))) "all clauses in source order"
+      expected (List.map names (Hashtbl.find_all prog.preds "P"));
+    (* Check visibility at the linking boundary, before PRE validation. *)
+    Alcotest.check_raises "the predicate checker sees the free variable"
+      (Failure "Undefined variable x in the definition of predicate P.")
+      (fun () -> Pred.check_pvars prog.preds)
+  in
+  check "first.gil" "pred P(): (x == 1i); pred P(): emp;" [ [ "x" ]; [] ];
+  check "last.gil" "pred P(): emp; pred P(): (x == 1i);" [ []; [ "x" ] ]
+
+let duplicate_axioms () =
+  with_total [ "answer" ] @@ fun () ->
+  let prog =
+    program ("axiomatic spec answer() [[ emp ]] [[ emp ]] normal\n" ^ answer)
+  in
+  Hashtbl.add prog.only_specs "answer" (Hashtbl.find prog.only_specs "answer");
+  let reject f =
+    match Gillian_result.try_ f with
+    | Error (CompilationError { msg; _ }) ->
+        Alcotest.(check string) "duplicate declaration"
+          "Duplicate axiomatic specification for answer" msg
+    | Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+    | Ok () -> Alcotest.fail "accepted ambiguous axiom"
+  in
+  let before f = reject (fun () -> ignore (f ()); Ok ()) in
+  before (fun () -> Cases.create prog);
+  before (fun () -> V.Debug.prepare_tests_for_prog ~init_data:() prog);
+  before (fun () -> V.Debug.get_tests_for_prog ~init_data:() prog);
+  before (fun () -> V.init_proc ~init_data:() prog "answer");
+  reject (fun () ->
+      Prog_env.using_prog prog @@ fun () ->
+      V.verify_prog ~init_data:() prog false None)
+
+let conflicting_predicate_arities () =
+  with_total [ "answer" ] @@ fun () ->
+  let prog = program ("pred P(): emp;\n" ^ answer) in
+  let other = program "pred P(x): (x == 0i);" in
+  let prog = Prog.add_pred prog (Prog.get_pred_exn other "P") in
+  let reject f =
+    match Gillian_result.try_ (fun () -> ignore (f ()); Ok ()) with
+    | Error (CompilationError { msg; _ }) ->
+        Alcotest.(check string) "conflicting predicate declarations"
+          "Incompatible arities for predicate P: 0 and 1" msg
+    | Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+    | Ok () -> Alcotest.fail "accepted incompatible predicate arities"
+  in
+  reject (fun () -> Cases.create prog);
+  reject (fun () -> Engine.LogicPreprocessing.preprocess prog true)
+
 let failed_normalization () =
   with_total [ "answer" ] @@ fun () ->
   let slots, result =
@@ -1771,6 +1831,9 @@ proc answer(y) { ret := y; return };
       ("contradiction without unfolding", contradiction false);
       ("unproved support", support "emp");
       ("vacuous support", support "(0i == 1i)");
+      ("imported predicate clauses retain source order", imported_predicate_clauses);
+      ("duplicate axioms before case selection", duplicate_axioms);
+      ("conflicting predicate arities in direct input", conflicting_predicate_arities);
       ("raised normalization failure", failed_normalization);
       ("invalid final local", failed_final_local);
       ("failed middle matching plan", failed_plan);

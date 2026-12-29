@@ -1200,6 +1200,10 @@ module Prog : sig
   (** Get all only-specs *)
   val get_ospecs : ('a, 'b) t -> Spec.t list
 
+  (** Check axiom uniqueness and sibling predicate arities before linking
+      verification units or assigning case indices to a direct input. *)
+  val validate_declarations : ('a, 'b) t -> unit
+
   (** Get all specs *)
   val get_specs : ?prefer_procedure_specs:bool -> ('a, 'b) t -> Spec.t list
 

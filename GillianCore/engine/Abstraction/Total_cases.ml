@@ -73,6 +73,7 @@ let requested prog =
 let select prog = Preparation_provenance.exclude_names (requested prog)
 
 let create prog : t =
+  Prog.validate_declarations prog;
   let procedures, lemmas = requested prog in
   let targets = Hashtbl.create 16 in
   let add kind name cases =

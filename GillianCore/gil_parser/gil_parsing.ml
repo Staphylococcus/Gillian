@@ -246,7 +246,15 @@ module Make (Annot : Annot.S) = struct
     in
     let id x = x in
     combine prog.procs other_prog.procs transform_proc "procedure";
-    combine prog.preds other_prog.preds id "predicate";
+    (* Precedence chooses a file, not a clause. Restore the source table's
+       binding order since [add] prepends and [find_all] returns newest first. *)
+    Hashtbl.iter
+      (fun name _ ->
+        if not (Hashtbl.mem prog.preds name) then
+          Hashtbl.find_all other_prog.preds name
+          |> List.rev
+          |> List.iter (Hashtbl.add prog.preds name))
+      other_prog.preds;
     combine prog.only_specs other_prog.only_specs id "spec-only procedure";
     combine prog.lemmas other_prog.lemmas id "lemmas";
     combine prog.macros other_prog.macros id "macro";
@@ -258,6 +266,13 @@ module Make (Annot : Annot.S) = struct
       (other_imports :
         (string * (string -> (annot, string) Prog.t Gillian_result.t)) list) :
       unit Gillian_result.t =
+    (* Check each unit before precedence can hide ambiguous declarations. *)
+    let check_unit prog =
+      Gillian_result.try_ (fun () ->
+          if Exec_mode.is_verification_exec !Config.current_exec_mode then
+            Prog.validate_declarations prog;
+          Ok ())
+    in
     let rec resolve imports added_imports =
       match imports with
       | [] -> Ok ()
@@ -266,11 +281,13 @@ module Make (Annot : Annot.S) = struct
             let* imported_prog =
               fetch_imported_prog file ?rel:prog_path other_imports
             in
+            let* () = check_unit imported_prog in
             let () = extend_program program imported_prog should_verify in
             let new_added_imports = SS.add file added_imports in
             resolve (rest @ imported_prog.imports) new_added_imports
           else resolve rest added_imports
     in
+    let* () = check_unit program in
     resolve program.imports SS.empty
 
   let eprog_to_prog ?prog_path ~other_imports ext_program =
