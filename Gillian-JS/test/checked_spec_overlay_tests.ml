@@ -216,12 +216,12 @@ let default_and_modes () =
       Fun.protect
         ~finally:(fun () -> Compiler.TargetLangOptions.apply
           { jsil = false; harness = false; burn_jsil = false;
-            forbid_div_by_zero = false; es2015_front_end = None;
+            forbid_div_by_zero = false;
             checked_spec_overlay = None })
         (fun () ->
           Compiler.TargetLangOptions.apply
             { jsil = true; harness = false; burn_jsil = false;
-              forbid_div_by_zero = false; es2015_front_end = None;
+              forbid_div_by_zero = false;
               checked_spec_overlay = Some path };
           expect_overlay_error "top-level JSIL" "non-JavaScript top-level input"
             (Compiler.parse_and_compile_files [ "not-read.jsil" ])));

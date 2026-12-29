@@ -9,7 +9,6 @@ module TargetLangOptions = struct
     harness : bool;
     burn_jsil : bool;
     forbid_div_by_zero : bool;
-    es2015_front_end : string option;
     checked_spec_overlay : string option;
   }
 
@@ -30,33 +29,24 @@ module TargetLangOptions = struct
       Arg.(value & flag & info [ "forbid-div-by-zero" ] ~docs ~doc)
     in
     let doc =
-      "Opt in to a pinned ES2015 Babel frontend profile before ES5 parsing. \
-       The stored input source is preserved; compiler derivatives and source \
-       maps are retained by the profile's bridge."
-    in
-    let es2015_front_end =
-      Arg.(value & opt (some string) None & info [ "es2015-front-end" ] ~docs ~doc)
-    in
-    let doc =
       "Attach checked procedure specifications from a metadata-only GIL sidecar \
        to the actual original-JavaScript typed program (verification only)."
     in
     let overlay =
       Arg.(value & opt (some string) None & info [ "checked-spec-overlay" ] ~docs ~doc)
     in
-    let f jsil harness burn_jsil forbid_div_by_zero es2015_front_end checked_spec_overlay =
-      { jsil; harness; burn_jsil; forbid_div_by_zero; es2015_front_end; checked_spec_overlay }
+    let f jsil harness burn_jsil forbid_div_by_zero checked_spec_overlay =
+      { jsil; harness; burn_jsil; forbid_div_by_zero; checked_spec_overlay }
     in
-    Term.(const f $ jsil $ harness $ burn_jsil $ forbid_div_by_zero $ es2015_front_end $ overlay)
+    Term.(const f $ jsil $ harness $ burn_jsil $ forbid_div_by_zero $ overlay)
 
   let apply
       { jsil; harness; burn_jsil = conf_burn_jsil; forbid_div_by_zero;
-        es2015_front_end; checked_spec_overlay = overlay } =
+        checked_spec_overlay = overlay } =
     burn_jsil := conf_burn_jsil;
     Javert_utils.Js_config.js := not jsil;
     Javert_utils.Js_config.js2jsil_harnessing := harness;
     Javert_utils.Js_config.forbid_div_by_zero := forbid_div_by_zero;
-    ES2015Frontend.profile := es2015_front_end;
     checked_spec_overlay := overlay
 end
 
@@ -181,7 +171,6 @@ let create_compilation_result path prog tl_prog =
   }
 
 let parse_and_compile_js path =
-  Fun.protect ~finally:ES2015Frontend.reset_origins (fun () ->
   if Option.is_some !checked_spec_overlay && !burn_jsil then
     overlay_error "cannot be combined with --burn-jsil"
   else if Option.is_some !checked_spec_overlay &&
@@ -194,13 +183,11 @@ let parse_and_compile_js path =
         JS_PreParser.stringify_assume_and_assert e_str
       else e_str
     in
-    let e_str = ES2015Frontend.transform ~path e_str in
     let js_prog = JS_Parser.parse_string_exn ~program_path:path e_str in
     let (ext_prog : Jsil_syntax.EProg.t), _, _ =
       JS2JSIL_Compiler.js2jsil ~filename:path js_prog
         (Exec_mode.is_verification_exec !Config.current_exec_mode)
     in
-    let () = ES2015Frontend.finish_origins () in
     let ext_prog =
       if !Config.unfolding then JSIL_PostParser.post_parse_eprog ext_prog
       else ext_prog
@@ -221,8 +208,9 @@ let parse_and_compile_js path =
     Result.map (fun program -> (program, JavaScriptSource js_prog))
       (apply_checked_spec_overlay core_prog)
   with
-  | ES2015Frontend.Frontend_error message ->
-      Gillian_result.compilation_error message
+  | JS2JSIL_Compiler.Unsupported_mapped_arguments ->
+      Gillian_result.compilation_error
+        "Verification supports own arguments reads only in strict functions"
   | JS_Parser.Error.ParserError e ->
       let msg = Fmt.str "Parsing error: %s\n" (JS_Parser.Error.str e) in
       let additional_data = `Assoc [ ("is_parser_error", `Bool true) ] in
@@ -231,7 +219,7 @@ let parse_and_compile_js path =
       let msg =
         Fmt.str "\nParser post-processing threw an EarlyError: %s\n" e
       in
-      Gillian_result.compilation_error msg)
+      Gillian_result.compilation_error msg
 
 (*
   | _ ->
