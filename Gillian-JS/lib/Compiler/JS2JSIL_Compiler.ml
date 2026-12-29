@@ -5119,8 +5119,10 @@ and translate_statement tr_ctx e =
       let x, cmds, errs = loop decs [] [] in
       let cmds = annotate_first_cmd cmds in
       (cmds, PVar x, errs, [], [], [])
-  | JS_Parser.Syntax.Skip
-  (* Section 12.3 - Empty Statement *)
+  | JS_Parser.Syntax.Skip ->
+      (* Section 12.3 - Empty Statement *)
+      let cmds = List.map (fun cmd -> annotate_cmd (LLogic cmd) None) lcmds in
+      (cmds, Lit Empty, [], [], [], [])
   | JS_Parser.Syntax.Debugger ->
       (* Section 12.15 - Debugger Statement **)
       ([], Lit Empty, [], [], [], [])

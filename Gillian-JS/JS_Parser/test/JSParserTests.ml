@@ -807,6 +807,46 @@ let test_obj_init test_ctx =
 
 (* TODO: tests for object initializer, unnamed function expression *)
 
+let test_trailing_tactics () =
+  let tactics =
+    "/* @tactic assert((1 == 1)) */ /* @tactic assert((2 == 2)) */"
+  in
+  let tactic = function
+    | {
+        exp_stx = Skip;
+        exp_annot = [ { annot_type = Tactic; annot_formula } ];
+        _;
+      } -> annot_formula
+    | _ -> Alcotest.fail "Expected an empty statement with a tactic"
+  in
+  let check_tactics prefix =
+    let stmts =
+      match (parse_string_exn (prefix ^ tactics)).exp_stx with
+      | Script (_, { exp_stx = VarDec _; exp_annot = []; _ } :: rest) -> rest
+      | Script (_, stmts) -> stmts
+      | _ -> Alcotest.fail "Expected a script"
+    in
+    Alcotest.(check (list string))
+      "tactics retain source order"
+      [ "assert((1 == 1))"; "assert((2 == 2))" ]
+      (List.map tactic stmts)
+  in
+  List.iter check_tactics [ ""; "var x = 0;"; "var x = 0; " ]
+
+let test_ordinary_trailing_comments () =
+  let source = "var x = 0; ;" in
+  let plain = parse_string_exn source in
+  assert_exp_eq plain (parse_string_exn (source ^ " /* ordinary */"));
+  assert_exp_eq plain (parse_string_exn (source ^ " /* @unknown comment */"));
+  assert_exp_eq plain
+    (parse_string_exn ~parse_annotations:false
+       (source ^ " /* @tactic assert((1 == 2)) */"))
+
+let test_dangling_invariant () =
+  match parse_string "function f() { /* @invariant emp */ }" with
+  | Error (Error.UnusedAnnotations _) -> ()
+  | _ -> Alcotest.fail "Expected an invariant without a statement to fail"
+
 let suite =
   (* hack around oUnit *)
   let ( >:: ) a b = (a, b) in
@@ -880,6 +920,9 @@ let suite =
     "test_fun_strict_break" >:: test_fun_strict_break;
     "test_getter" >:: test_getter;
     "test_setter" >:: test_setter;
+    "trailing tactics" >:: test_trailing_tactics;
+    "ordinary trailing comments" >:: test_ordinary_trailing_comments;
+    "dangling invariant" >:: test_dangling_invariant;
     "test_obj_init" >:: test_obj_init (* "test_fun_annot" >:: test_fun_annot; *);
   ]
 

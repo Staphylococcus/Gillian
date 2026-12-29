@@ -220,6 +220,16 @@ let check_unused_annots (loc : loc) annotation_l =
   in
   ()
 
+let trailing_tactic (loc, annotations) =
+  match annotations with
+  | [] -> None
+  | _ ->
+      let misplaced =
+        List.filter (fun a -> a.annot_type <> Tactic) annotations
+      in
+      check_unused_annots loc [ (loc, misplaced) ];
+      Some (mk_exp Skip loc annotations)
+
 (* Add annotations to a JSParser expression. *)
 let add_annot annots exp = { exp with exp_annot = exp.exp_annot @ annots }
 
@@ -1228,6 +1238,16 @@ and transform_case ~parent_strict annots case =
   (trans_test, mk_exp (Block trans_cons) test_end [])
 
 and trans_stmt_list ~parent_strict start_loc raw_stmts annots =
+  let annots, trailing =
+    match (raw_stmts, annots) with
+    | [], _ -> ([], annots)
+    | _, [] -> ([], [])
+    | _ ->
+        let last, _ = get_last raw_stmts in
+        List.partition
+          (fun (loc, _) -> lower_pos loc.Loc.start last.Loc._end)
+          annots
+  in
   let stmts_with_start_loc = with_start_loc start_loc raw_stmts in
   let trans_stmt (st_l, (lloc, s)) =
     let children_annotations =
@@ -1235,7 +1255,10 @@ and trans_stmt_list ~parent_strict start_loc raw_stmts annots =
     in
     transform_statement ~parent_strict children_annotations (lloc, s)
   in
-  List.map trans_stmt stmts_with_start_loc
+  let stmts = List.map trans_stmt stmts_with_start_loc in
+  match trailing with
+  | [] -> stmts
+  | _ -> stmts @ List.filter_map trailing_tactic trailing
 
 let transform_program
     ~parse_annotations
