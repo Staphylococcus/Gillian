@@ -1,6 +1,7 @@
 module Make (SPState : PState.S) : sig
   (** Normalize [a] with predicate table [pred_defs] and program variables
-      [pvars]. Keep [inputs] from the original case fixed even if unfolding
+      [pvars]. During verification an explicit [pvars] bounds the store domain.
+      Keep [inputs] from the original case fixed even if unfolding
       removed them from [a]. This returns the
       appropriate predicate state and all learned bindings. [on_infeasible]
       reports positive evidence for the entire input. [on_loss] reports an

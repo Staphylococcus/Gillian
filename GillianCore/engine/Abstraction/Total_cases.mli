@@ -34,6 +34,7 @@ type slot = private {
   skipped : bool;
   mutable checks : check list;
   mutable preparation_errors : string list;
+  mutable input_error : Gillian_result.Error.analysis_failure option;
   mutable pending : int;
   mutable infeasible : string option;
 }
@@ -99,3 +100,12 @@ val analyse :
 
 val run :
   check option -> (unit -> unit Gillian_result.t) -> unit Gillian_result.t
+
+(** Record a PRE error against the original owner of this expansion.
+    Without an inventory the verifier raises the same diagnostic directly. *)
+val reject_input : t option -> string -> int -> Location.t option -> string -> unit
+val rejected_input : t option -> string -> int -> bool
+(** One invalid case prevents summary reuse. Independent checked siblings
+    still run unless the entire procedure lacks admissible tests. *)
+val invalid_summary : t -> string -> bool
+val blocked_inputs : t option -> string -> bool

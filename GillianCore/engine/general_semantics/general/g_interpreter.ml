@@ -897,6 +897,15 @@ struct
           in
           (spec, params)
 
+        (* The executable store pads missing formals, but [args] observes the
+           original vector. A proof for one vector length cannot cover another. *)
+        let check_partial_arity pid (spec : MP.spec) v_args =
+          if Exec_mode.is_verification_exec !Config.current_exec_mode
+             && not !Config.Verification.total
+             && List.length v_args <> Spec.summary_arity spec.data then
+            raise (Gillian_result.Exc.Gillian_error (OperationError
+              (pid ^ " requires exact call arity for a procedure summary.")))
+
         let build_args v_args params =
           let prmlen = List.length params in
           let args = Array.make prmlen (Val.from_literal Undefined) in
@@ -1052,6 +1061,8 @@ struct
           let spec, params = get_spec_and_params prog pid state in
           let caller = Call_stack.get_cur_proc_id cs in
           let () = Call_graph.add_proc_call call_graph caller pid in
+          if not !symb_exec_next then
+            Option.iter (fun s -> check_partial_arity pid s v_args) spec;
           let args = build_args v_args params in
           let inline = ref false in
           (if !Config.Verification.total
@@ -1077,6 +1088,8 @@ struct
           (match prog.totality with
           | None -> ()
           | Some ctx when pid = ctx.name ->
+              if Option.is_none spec then
+                Totality.unsupported (pid ^ " has no usable induction hypothesis.");
               let rank, entry =
                 Totality.call_rank ctx params (List.map Val.to_expr args)
               in
@@ -1266,15 +1279,15 @@ struct
               (fun (var_name, pid, v_args, bindings) ->
                 let pid = get_pid_or_error pid state in
                 let spec, params = get_spec_and_params prog pid state in
-                let args = build_args v_args params in
                 match spec with
                 | Some spec ->
+                    check_partial_arity pid spec v_args;
                     if Option.is_some spec.data.spec_raw_args then
                       Totality.unsupported "raw argument summaries are not supported in parallel calls.";
-                    (spec, var_name, pid, args, bindings)
+                    (spec, var_name, pid, build_args v_args params, bindings)
                 | None ->
-                    failwith
-                      "Found function without specification in a parallel call")
+                    raise (Gillian_result.Exc.Gillian_error (OperationError
+                      (pid ^ " has no usable summary for a parallel call."))))
               fcs
           in
           exec_par_with_spec fcs eval_state

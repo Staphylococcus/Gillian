@@ -298,6 +298,39 @@ proc a_independent() { ret := 0i; return };
     -> ()
   | _ -> Alcotest.fail "unsupported call or unrelated proof misclassified"
 
+let undeclared_input () =
+  with_total [ "answer" ] @@ fun () ->
+  let prog =
+    program
+      {|
+spec answer()
+[[ (x == 1i) ]] [[ (ret == 1i) ]] normal
+proc answer() { ret := x; return };
+|}
+  in
+  (* Deliberately bypass both the CLI and logic preprocessing. *)
+  let result =
+    Gillian_result.try_ @@ fun () ->
+    Prog_env.using_prog prog @@ fun () ->
+    V.verify_prog ~init_data:() prog false None
+  in
+  match result with
+  | Error (AnalysisFailures
+      [{ is_preprocessing = true; in_target = Some "answer"; loc = Some _; msg }]) ->
+      Alcotest.(check string) "source error"
+        "answer case 0 PRE: undeclared input x" msg
+  | Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+  | Ok () -> Alcotest.fail "undeclared input entered the store"
+
+let restricted_store () =
+  with_total [ "answer" ] @@ fun () ->
+  let module N = Engine.Normaliser.Make (PState) in
+  let pre = [ Asrt.Pure (Expr.BinOp (PVar "x", Equal, Expr.int 1)) ] in
+  match N.normalise_assertion ~init_data:() ~pred_defs:(Engine.MP.init_pred_defs ())
+          ~pvars:Containers.SS.empty pre with
+  | Error msg -> Alcotest.(check string) "input domain" "Undeclared input x" msg
+  | Ok _ -> Alcotest.fail "normalization accepted an extra store binding"
+
 let failed_normalization () =
   with_total [ "answer" ] @@ fun () ->
   let slots, result =
@@ -1771,6 +1804,8 @@ proc answer(y) { ret := y; return };
       ("contradiction without unfolding", contradiction false);
       ("unproved support", support "emp");
       ("vacuous support", support "(0i == 1i)");
+      ("undeclared input at verifier entry", undeclared_input);
+      ("restricted normalization store", restricted_store);
       ("raised normalization failure", failed_normalization);
       ("invalid final local", failed_final_local);
       ("failed middle matching plan", failed_plan);

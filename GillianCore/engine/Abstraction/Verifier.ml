@@ -205,6 +205,10 @@ struct
       | None -> SS.empty
     in
     let test_of_normalised_state id' (ss_pre, subst) =
+      if Option.is_some flag &&
+         not (SS.equal (SStore.domain (SPState.get_store ss_pre)) (SS.of_list params))
+      then raise (Gillian_result.Exc.analysis_failure ~is_preprocessing:true
+          ~in_target:name ?loc:(snd pre) "Normalized store differs from declared inputs");
       (* Freeze the entry measure using the same normalization as the
          precondition, before clearing the lemma's parameter store. *)
       let entry_rank =
@@ -606,7 +610,8 @@ struct
         List.fold_left
           (fun (id, tests, sspecs) sspec ->
             let tests_and_specs =
-              testify_sspec ?cases ~init_data spec_name preds pred_ins spec.spec_name
+              if Total_cases.rejected_input cases spec.spec_name id then []
+              else testify_sspec ?cases ~init_data spec_name preds pred_ins spec.spec_name
                 (Spec.input_params spec) id sspec
             in
             let new_tests, new_specs =
@@ -1283,7 +1288,8 @@ struct
         Fmt.pr "Obtaining specs to verify...\n@?";
         let specs_to_verify =
           List.filter
-            (fun (spec : Spec.t) -> SS.mem spec.spec_name pnames_to_verify)
+            (fun (spec : Spec.t) -> SS.mem spec.spec_name pnames_to_verify
+              && not (Total_cases.blocked_inputs cases spec.spec_name))
             (Prog.get_specs ~prefer_procedure_specs:!Config.Verification.total prog)
         in
 
@@ -1362,8 +1368,9 @@ struct
           let without_tests names tests =
             List.fold_left (fun names test -> SS.remove test.name names) names tests
           in
-          Option.map (fun _ ->
-              (without_tests pnames_to_verify tests,
+          Option.map (fun inventory ->
+              (SS.union (SS.filter (Total_cases.invalid_summary inventory) pnames_to_verify)
+                 (without_tests pnames_to_verify tests),
                without_tests lnames_to_verify tests')) cases
         in
         let prog' =
@@ -1440,7 +1447,8 @@ struct
     let total_order =
       if !Config.Verification.total then
         Some
-          (Totality.order_procs ~is_action_total:SState.is_action_total
+          (Totality.order_procs ~rejected:(Total_cases.blocked_inputs cases)
+             ~is_action_total:SState.is_action_total
              ~set_loop_info:PC.Annot.set_loop_info prog pnames_to_verify)
       else None
     in
@@ -1472,8 +1480,10 @@ struct
           | Some names -> List.map (group Total_cases.Procedure tests) names
       in
       let continue = function
-        | Error (Gillian_result.Error.OperationError _) when Option.is_some cases ->
-            true
+        (* Once preparation has finished, a rejected input belongs to one
+           group. Keep checking independent groups and dependent callers. *)
+        | Error (Gillian_result.Error.OperationError _ | AnalysisFailures _)
+          when Option.is_some cases -> true
         | result -> Gillian_result.should_continue result
       in
       let run_test prog kind test =
@@ -1560,9 +1570,21 @@ struct
       prog
       pnames_to_verify
       lnames_to_verify =
-    Config.Verification.with_fresh_closed_entry_heap_phase (fun () ->
-        verify_procs_in_scope ?cases ~init_data ?prev_results prog pnames_to_verify
-          lnames_to_verify)
+    match cases with
+    | Some inventory
+      when SS.is_empty lnames_to_verify && not (SS.is_empty pnames_to_verify)
+           && SS.for_all (Total_cases.blocked_inputs cases) pnames_to_verify ->
+        (* No obligation can reach execution. Unrelated runtime predicates
+           must not mask source errors during matching-plan construction. *)
+        SS.fold
+          (fun name result ->
+            let group = Total_cases.finish_group inventory Procedure name (Ok ()) in
+            Gillian_result.merge result group)
+          pnames_to_verify (Ok ())
+    | _ ->
+        Config.Verification.with_fresh_closed_entry_heap_phase (fun () ->
+            verify_procs_in_scope ?cases ~init_data ?prev_results prog pnames_to_verify
+              lnames_to_verify)
 
   let select_procs_and_lemmas ~procs_to_verify ~lemmas_to_verify =
     Preparation_provenance.select_procs_and_lemmas ~procs_to_verify ~lemmas_to_verify
@@ -1570,6 +1592,7 @@ struct
   let init_proc ~(init_data : SPState.init_data) (prog : prog_t) proc_name :
       SAInterpreter.result_t SAInterpreter.cont_func list =
     L.Phase.with_normal ~title:"Program verification" @@ fun () ->
+    let prog = Procedure_inputs.validate prog in
     (* Analyse all procedures and lemmas *)
     let procs_to_verify = SS.of_list (Prog.get_noninternal_proc_names prog) in
     let lemmas_to_verify = SS.of_list (Prog.get_noninternal_lemma_names prog) in
@@ -1607,6 +1630,7 @@ struct
       (source_files : SourceFiles.t option) : unit Gillian_result.t =
     L.Phase.with_normal ~title:"Program verification" @@ fun () ->
     Total_cases.with_input_names cases @@ fun () ->
+    let prog = Procedure_inputs.validate ?cases prog in
     let open ResultsDir in
     let open ChangeTracker in
     if !Config.Verification.proof_final_locals <> [] &&
@@ -1687,6 +1711,7 @@ struct
 
   module Debug = struct
     let prepare_tests_for_prog ~init_data (prog : prog_t) =
+      let prog = Procedure_inputs.validate prog in
       let procedures = SS.of_list (Prog.get_noninternal_proc_names prog) in
       let lemmas = SS.of_list (Prog.get_noninternal_lemma_names prog) in
       let procedures, lemmas = select_procs_and_lemmas
@@ -1697,6 +1722,7 @@ struct
 
     let get_tests_for_prog ~init_data (prog : prog_t) =
       let open Syntaxes.Option in
+      let prog = Procedure_inputs.validate prog in
       let ipreds = MP.init_preds prog.preds in
       let preds = Result.get_ok ipreds in
       let pred_ins =

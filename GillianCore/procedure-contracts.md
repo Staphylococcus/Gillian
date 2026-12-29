@@ -5,8 +5,9 @@ the public precondition (PRE) and public postcondition (POST). Check private
 observations against the actual exit store. Only logical witnesses can acquire
 existential values during contract matching.
 
-This is the target behavior. At `f7e67665` the fork still accepts false
-proofs. ROA-6836 covers entry validation and call arity. ROA-6837 covers
+The examples below use `f7e67665` as the baseline. ROA-6836 implements
+[PRE validation](engine/Abstraction/Procedure_inputs.ml) and summary arity
+checks. The remaining rules describe the target behavior. ROA-6837 covers
 final matching, omitted results and summary agreement. ROA-6839 covers
 scope preservation.
 

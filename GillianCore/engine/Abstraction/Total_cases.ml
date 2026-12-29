@@ -34,6 +34,7 @@ type slot = {
   skipped : bool;
   mutable checks : check list;
   mutable preparation_errors : string list;
+  mutable input_error : Gillian_result.Error.analysis_failure option;
   mutable pending : int;
   mutable infeasible : string option;
 }
@@ -87,6 +88,7 @@ let create prog : t =
                skipped = skipped || excluded;
                checks = [];
                preparation_errors = [];
+               input_error = None;
                pending = 1;
                infeasible = None;
              })
@@ -164,9 +166,10 @@ let failure checks =
     None checks
 
 let verdict slot =
-  match (slot.checks, slot.preparation_errors, slot.infeasible) with
+  match (slot.input_error, slot.checks, slot.preparation_errors, slot.infeasible) with
   | _ when slot.skipped -> Unknown "Skipped verification"
-  | [], [], Some why when slot.pending = 0 -> Vacuously_proved why
+  | Some diagnostic, _, _, _ -> Unproved { diagnostic; model = None }
+  | None, [], [], Some why when slot.pending = 0 -> Vacuously_proved why
   | _ -> (
       match (failure slot.checks, slot.preparation_errors) with
       | Some f, _ -> Unproved f
@@ -401,3 +404,46 @@ let run check f =
       let bt = Printexc.get_raw_backtrace () in
       ignore (finish ~raised:true (Error error));
       Printexc.raise_with_backtrace exn bt
+
+(* Input errors belong to the original case even when no test can be built.
+   The group still finishes normally and publishes its rows exactly once. *)
+let procedure_target cases name =
+  Option.bind cases (fun t -> Hashtbl.find_opt t.targets (Procedure, name))
+
+let reject_input cases name index loc why =
+  let diagnostic i =
+    Gillian_result.Error.make_analysis_failure ~is_preprocessing:true
+      ~in_target:name ?loc (Fmt.str "%s case %d PRE: %s" name i why)
+  in
+  match procedure_target cases name with
+  | None ->
+      raise (Gillian_result.Exc.Gillian_error (AnalysisFailures [ diagnostic index ]))
+  | Some target ->
+      let slot = target.expanded.(index).slot in
+      if Option.is_none slot.input_error then (
+        slot.input_error <- Some (diagnostic slot.identity.index);
+        (* A group with a trusted sibling cannot be verified in total mode.
+           Keep the original skipped row and explain the missing support. *)
+        if Array.exists (fun s -> s.skipped) target.original then
+          Array.iter
+            (fun s ->
+              if not s.skipped && s.preparation_errors = [] then
+                s.preparation_errors <- [ "Procedure has unchecked cases" ])
+            target.original)
+
+let rejected_input cases name index =
+  match procedure_target cases name with
+  | None -> false
+  | Some t -> Option.is_some t.expanded.(index).slot.input_error
+
+let invalid_summary t name =
+  let target = Hashtbl.find t.targets (Procedure, name) in
+  Array.exists (fun s -> Option.is_some s.input_error) target.original
+
+let blocked_inputs cases name =
+  match procedure_target cases name with
+  | None -> false
+  | Some t ->
+      Array.exists (fun s -> Option.is_some s.input_error) t.original
+      && (Array.for_all (fun s -> Option.is_some s.input_error) t.original
+          || Array.exists (fun s -> s.skipped) t.original)

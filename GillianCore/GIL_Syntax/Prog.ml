@@ -117,7 +117,12 @@ let get_specs ?(prefer_procedure_specs = false) (prog : ('a, 'b) t) : Spec.t lis
   in
   Hashtbl.fold
     (fun _ (proc : ('a, 'b) Proc.t) ac ->
-      Option.fold ~some:(fun spec -> spec :: ac) ~none:ac proc.proc_spec)
+      match proc.proc_spec with
+      | None -> ac
+      (* The input diagnostic belongs to the actual body. Never offer its
+         mismatched contract as a second contract for a different body. *)
+      | Some spec when prefer_procedure_specs && spec.spec_name <> proc.proc_name -> ac
+      | Some spec -> spec :: ac)
     prog.procs fallback
 
 let get_procs ?(proc_names : string list option) (prog : ('a, 'b) t) :

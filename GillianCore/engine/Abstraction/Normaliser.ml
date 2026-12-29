@@ -894,6 +894,18 @@ module Make (SPState : PState.S) = struct
       ~(init_data : SPState.init_data)
       ?(pvars : SS.t option)
       (a : Asrt.t) : ((SPState.t * SESubst.t) list, string) result =
+    (* A supplied store domain is a boundary, including for direct users of
+       the normaliser. Check before reduction can discard a tautology or a
+       lifted equality can introduce an extra store slot. *)
+    let open Syntaxes.Result in
+    let* () =
+      match pvars with
+      | Some allowed when Exec_mode.is_verification_exec !Config.current_exec_mode ->
+          (match SS.min_elt_opt (SS.diff (Asrt.pvars a) allowed) with
+          | None -> Ok ()
+          | Some x -> Error ("Undeclared input " ^ x))
+      | _ -> Ok ()
+    in
     (* Parsed and linked assertions may already use internal names. Avoid
        both named store aliases and numeric temporaries from the allocator. *)
     LVar.with_reserved (SS.filter is_internal_lvar_name (Asrt.lvars a)) @@ fun () ->

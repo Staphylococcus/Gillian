@@ -608,7 +608,9 @@ let unfold_spec
     let cases = if emit_provenance then cases else None in
     Total_cases.expand cases Procedure spec.spec_name
       (fun ordinal (sspec : Spec.st) ->
-        let outputs = aux sspec in
+        let outputs =
+          if Total_cases.rejected_input cases spec.spec_name ordinal then [sspec]
+          else aux sspec in
         if emit_provenance && Preparation_provenance.captures "procedure" spec.spec_name then
           Preparation_provenance.spec_group spec.spec_name ordinal sspec.ss_pre outputs;
         outputs)
@@ -753,7 +755,10 @@ let unfold_proc
     (proc : ('a, int) Proc.t) : ('a, int) Proc.t =
   Logging.normal (fun f ->
       f "UNFOLD_PROC ! %a" (Proc.pp_indexed ~pp_annot:Fmt.nop) proc);
-  let new_spec = Option.map (unfold_spec ?cases preds rec_info) proc.proc_spec in
+  let new_spec =
+    Option.map (fun (spec : Spec.t) ->
+        if spec.spec_name <> proc.proc_name then spec
+        else unfold_spec ?cases preds rec_info spec) proc.proc_spec in
   let new_body =
     Array.map
       (fun (annot, lab, cmd) -> (annot, lab, unfold_cmd preds rec_info cmd))
@@ -979,6 +984,9 @@ let validate_source_posts (spec : Spec.t) =
 let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
   Total_cases.with_input_names cases @@ fun () ->
   Preparation_provenance.with_preprocess prog @@ fun () ->
+  let prog =
+    if Exec_mode.is_biabduction_exec !Config.current_exec_mode then prog
+    else Procedure_inputs.validate ?cases prog in
   (* Unfolding can discard an entire case when its precondition is infeasible. *)
   List.iter validate_source_posts
     (Prog.get_specs ~prefer_procedure_specs:!Config.Verification.total prog);

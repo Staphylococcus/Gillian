@@ -22,7 +22,11 @@ You can view the latest documentation [here](https://GillianPlatform.github.io).
 
 See [procedure contract bindings](GillianCore/procedure-contracts.md) for
 the decision on entry values, private observations and summary reuse.
-The document lists known false proofs and the expected fixes.
+Gillian checks procedure preconditions against the declared inputs before
+unfolding and again at verifier entry. A local assignment cannot justify a
+PRE name. Declare a formal or use a logical variable for a proof witness.
+Partial and total summary calls require the exact argument count, including
+any declared `raw_args` slots. Body execution still sees the original vector.
 
 ### JSON report for total verification
 
@@ -99,6 +103,7 @@ CLI and internal controls with Python 3 and the usual build dependencies.
 
 ```sh
 python3 -B Gillian-JS/regressions/total-report/run.py _build/default/Gillian-JS/bin/gillian_js.exe
+python3 -B Gillian-JS/regressions/total-report/procedure_inputs.py _build/default/Gillian-JS/bin/gillian_js.exe
 dune exec GillianCore/test/run_tests.exe -- test "Total cases|Total witnesses|Total report"
 ```
 

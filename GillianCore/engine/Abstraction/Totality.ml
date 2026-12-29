@@ -888,14 +888,14 @@ let check_logic cmd =
            LCmd.pp cmd)
 
 let order_procs
+    ?(rejected = fun _ -> false)
     ~is_action_total
     ~set_loop_info
     (prog : ('a, int) Prog.t)
     selected =
   if SS.is_empty selected then unsupported "select at least one procedure.";
   let calls = Hashtbl.create 0 in
-  SS.iter
-    (fun name ->
+  let dependencies name =
       let proc =
         match Prog.get_proc prog name with
         | Some p -> p
@@ -921,7 +921,8 @@ let order_procs
             | Some p -> p
             | None -> unsupported (callee ^ " has no body.")
           in
-          if SS.mem callee selected then (
+          if rejected callee then ()
+          else if SS.mem callee selected then (
             Proc.validate_raw_args ~macros:prog.macros target;
             let target_spec = match target.proc_spec with Some s -> s
               | None -> unsupported (callee ^ " has no checked specification.") in
@@ -942,7 +943,13 @@ let order_procs
       in
       if List.mem name callees && Option.is_none rank then
         unsupported (name ^ " needs a recursive-call variant.");
-      Hashtbl.add calls name callees)
+      callees
+  in
+  (* Keep rejected groups in proof order so callers see their failed
+     coverage. An invalid interface cannot supply a rank or call arity. *)
+  SS.iter
+    (fun name ->
+      Hashtbl.add calls name (if rejected name then [] else dependencies name))
     selected;
   (* Explicit edges only schedule selected proofs. The interpreter still resolves
      each actual target and checks its proved status, arity and precondition. *)
