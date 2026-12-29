@@ -45,7 +45,9 @@ type t
     verification of the same linked program only. *)
 val create : ('a, int) Prog.t -> t
 
-val with_input_names : t option -> (unit -> 'a) -> 'a
+(** When verifying without an inventory, supply [prog] to reserve names from
+    the linked program before allocating fresh variables. *)
+val with_input_names : ?prog:('a, int) Prog.t -> t option -> (unit -> 'b) -> 'b
 val slots : t -> slot list
 
 (** Observe original slots after the group resolves its induction hypotheses.

@@ -197,11 +197,19 @@ let unfolded_preds : (string, Pred.t) Hashtbl.t = Hashtbl.create small_tbl_size
  *)
 let rec auto_unfold
     ?(unfold_rec_predicates = false)
+    ?check_instantiation
     ?loc
     (predicates : (string, Pred.t) Hashtbl.t)
     (rec_tbl : (string, bool) Hashtbl.t)
     (asrt : Asrt.t) : Asrt.t list =
   InadmissibleOrigin.with_auto asrt (fun () ->
+  (* Inspect each substituted clause in its caller's scope before a nested
+     unfolding or admissibility check can erase an offending name. *)
+  let instantiate subst definition =
+    let result = SVal.SSubst.substitute_asrt subst ~partial:false definition in
+    Option.iter (fun check -> check result) check_instantiation;
+    result
+  in
   let product_ordinal = if InadmissibleOrigin.active () then Some (ref 0) else None in
   let should_not_unfold name =
     (* We don't unfold:
@@ -256,7 +264,7 @@ let rec auto_unfold
            let asrts =
              InadmissibleOrigin.map_defs
                (fun ordinal (lab, def) ->
-                 let result = SVal.SSubst.substitute_asrt subst ~partial:false def in
+                 let result = instantiate subst def in
                  InadmissibleOrigin.trace "cached-substitution" (fun () ->
                    ["atom", InadmissibleOrigin.index atom_ordinal;
                     "predicate", `String name;
@@ -301,9 +309,7 @@ let rec auto_unfold
                      List.map (fun fact -> Asrt.Pure fact) pred.pred_facts
                    in
                    let a = a @ facts in
-                   let result =
-                     SVal.SSubst.substitute_asrt subst ~partial:false a
-                   in
+                   let result = instantiate subst a in
                    InadmissibleOrigin.trace "substitution" (fun () ->
                      ["atom", InadmissibleOrigin.index atom_ordinal;
                       "predicate", `String name;
@@ -324,7 +330,7 @@ let rec auto_unfold
                 If we processed the predicate definitions in order the recursive call to auto unfold
                 would be avoided *)
              let au_no_rec =
-               auto_unfold ~unfold_rec_predicates:false predicates rec_tbl
+               auto_unfold ?check_instantiation ~unfold_rec_predicates:false predicates rec_tbl
              in
              let result =
                if not (InadmissibleOrigin.active ()) then
@@ -559,15 +565,47 @@ let unfold_preds (preds : (string, Pred.t) Hashtbl.t) :
     pred_dependency_info;
   (copy_preds, recursion_info)
 
+(* Without a total case inventory, remember which names came from the source
+   PRE. Unfolding can erase an argument or introduce predicate locals. Two
+   identical expanded assertions can therefore have different inputs. Keep
+   each association only as long as its immutable expansion lives. *)
+module Expanded_inputs = Ephemeron.K1.Make (struct
+  type t = Spec.st
+
+  let equal a b = a == b
+  let hash = Hashtbl.hash
+end)
+
+let expanded_inputs = Expanded_inputs.create 16
+
+let procedure_inputs (s : Spec.st) =
+  match Expanded_inputs.find_opt expanded_inputs s with
+  | Some inputs -> inputs
+  | None -> Asrt.lvars (fst s.ss_pre)
+
 let unfold_spec
     ?cases
     ?(emit_provenance = true)
     (preds : (string, Pred.t) Hashtbl.t)
     (rec_info : (string, bool) Hashtbl.t)
     (spec : Spec.t) : Spec.t =
+  let exception Undeclared_input of string in
+  let check_instantiation =
+    if emit_provenance && Exec_mode.is_verification_exec !Config.current_exec_mode then
+      let allowed = SS.of_list (Spec.input_params spec) in
+      Some (fun a ->
+          match Procedure_inputs.undeclared allowed a with
+          | None -> ()
+          | Some name -> raise (Undeclared_input name))
+    else None
+  in
   let aux (sspec : Spec.st) : Spec.st list =
+    let remember_inputs =
+      Option.is_none cases && Exec_mode.is_verification_exec !Config.current_exec_mode
+    in
+    let inputs = if remember_inputs then procedure_inputs sspec else SS.empty in
     let pres : Asrt.t located list =
-      concat_map_fst (auto_unfold preds rec_info) sspec.ss_pre
+      concat_map_fst (auto_unfold ?check_instantiation preds rec_info) sspec.ss_pre
     in
     L.verbose (fun fmt -> fmt "Pre admissibility: %s" spec.spec_name);
     L.tmi (fun fmt ->
@@ -583,7 +621,7 @@ let unfold_spec
         (concat_map_fst @@ auto_unfold preds rec_info)
         sspec.ss_posts
     in
-    let posts = List.map (map_fst Reduction.reduce_assertion) posts in
+    let posts = List.map (map_fst (Reduction.reduce_assertion ~inputs)) posts in
     L.verbose (fun fmt -> fmt "Post admissibility: %s" spec.spec_name);
     L.tmi (fun fmt ->
         fmt "@[<hov 2>Testing admissibility for assertions:@.%a@]"
@@ -600,15 +638,26 @@ let unfold_spec
       | _ :: _, [] -> ([ ([ Asrt.Pure Expr.false_ ], spec.spec_location) ], None)
       | _ -> (posts, sspec.ss_verifier_scope)
     in
-    List.map
-      (fun ss_pre -> Spec.{ sspec with ss_pre; ss_posts; ss_verifier_scope })
-      pres
+    let outputs =
+      List.map
+        (fun ss_pre -> Spec.{ sspec with ss_pre; ss_posts; ss_verifier_scope })
+        pres
+    in
+    if remember_inputs then
+      List.iter (fun s -> Expanded_inputs.replace expanded_inputs s inputs) outputs;
+    outputs
   in
   let spec_sspecs =
     let cases = if emit_provenance then cases else None in
     Total_cases.expand cases Procedure spec.spec_name
       (fun ordinal (sspec : Spec.st) ->
-        let outputs = aux sspec in
+        let outputs =
+          try aux sspec with Undeclared_input name ->
+            Total_cases.reject_input cases spec.spec_name ordinal (snd sspec.ss_pre)
+              ("undeclared input " ^ name);
+            (* Keep the rejected source slot until the proof group reports it. *)
+            [ sspec ]
+        in
         if emit_provenance && Preparation_provenance.captures "procedure" spec.spec_name then
           Preparation_provenance.spec_group spec.spec_name ordinal sspec.ss_pre outputs;
         outputs)
@@ -1123,7 +1172,7 @@ let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog
   (* Direct callers may bypass both linking and case creation. *)
   if Exec_mode.is_verification_exec !Config.current_exec_mode && Option.is_none cases
   then Prog.validate_declarations prog;
-  Total_cases.with_input_names cases @@ fun () ->
+  Total_cases.with_input_names ~prog cases @@ fun () ->
   Preparation_provenance.with_preprocess prog @@ fun () ->
   validate_source_contracts ~at_source:true prog;
   let prog =

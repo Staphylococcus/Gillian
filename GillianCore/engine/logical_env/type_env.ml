@@ -119,11 +119,16 @@ let filter_vars (gamma : t) (vars : SS.t) : t =
 let filter_vars_in_place (gamma : t) (vars : SS.t) : unit =
   filter_in_place gamma (fun v -> SS.mem v vars)
 
+(* The type environment contains program and logical variables. An abstract
+   location has its own intrinsic type and never contributes a variable. *)
+let var_expr name =
+  if Names.is_lvar_name name then Expr.LVar name else Expr.PVar name
+
 (* Perform substitution, return new typing environment *)
 let substitution (x : t) (subst : SESubst.t) (partial : bool) : t =
   let new_gamma = init () in
   iter x (fun var v_type ->
-      let evar = Expr.from_var_name var in
+      let evar = var_expr var in
       let new_var = SESubst.get subst evar in
       match new_var with
       | Some (LVar new_var) -> update new_gamma new_var v_type
@@ -139,9 +144,7 @@ let substitution (x : t) (subst : SESubst.t) (partial : bool) : t =
 let to_list_expr (x : t) : (Expr.t * Type.t) list =
   let le_type_pairs =
     Hashtbl.fold
-      (fun x t (pairs : (Expr.t * Type.t) list) ->
-        if Names.is_lvar_name x then (LVar x, t) :: pairs
-        else (PVar x, t) :: pairs)
+      (fun x t pairs -> (var_expr x, t) :: pairs)
       x []
   in
   le_type_pairs

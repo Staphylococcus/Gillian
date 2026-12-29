@@ -52,10 +52,14 @@ type t = {
 
 let observe t on_result = { t with on_result = Some on_result }
 
-let with_input_names cases f =
-  match cases with
-  | None -> f ()
-  | Some t -> LVar.with_reserved t.reserved f
+let with_input_names ?prog cases f =
+  match cases, prog with
+  | Some t, _ -> LVar.with_reserved t.reserved f
+  | None, Some prog when Exec_mode.is_verification_exec !Config.current_exec_mode ->
+      (* Partial verification has no proof inventory. Its source names still
+         take precedence over fresh predicate locals and store bindings. *)
+      LVar.with_reserved (Prog.internal_lvars prog) f
+  | None, _ -> f ()
 
 let requested prog =
   let procedures = SS.of_list (Prog.get_noninternal_proc_names prog) in

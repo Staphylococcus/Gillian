@@ -554,7 +554,7 @@ let simplify_pfs_and_gamma
       (* Unit types *)
       let simplify_unit_types () =
         Type_env.iter gamma (fun x t ->
-            let e = Expr.from_var_name x in
+            let e = Type_env.var_expr x in
             match t with
             | UndefinedType -> SESubst.put result e (Lit Undefined)
             | NullType -> SESubst.put result e (Lit Null)
@@ -1116,14 +1116,13 @@ let simplify_pfs_and_gamma
           SESubst.iter result (fun v le ->
               match v with
               | LVar v ->
+                  (* A source LVar can be named #loc_0. Only the ALoc
+                     constructor denotes an abstract location. *)
                   if
                     (not (SS.mem v !vars_to_kill))
                     && (save_all
                        || (kill_new_lvars && SS.mem v vars_to_save)
                        || ((not kill_new_lvars) && vars_to_save <> SS.empty))
-                    (* In total proofs the constructor identifies a logical
-                       variable even when its spelling starts with #loc_. *)
-                    && (!Config.Verification.total || not (Names.is_aloc_name v))
                   then PFS.extend lpfs (BinOp (LVar v, ValueEqual, le))
               | _ -> ()));
 
@@ -1142,7 +1141,7 @@ let simplify_pfs_and_gamma
                     (BinOp
                        ( Expr.zero_i,
                          ILessThanEqual,
-                         UnOp (LstLen, Expr.from_var_name v) ))
+                         UnOp (LstLen, Type_env.var_expr v) ))
               | _ -> ()));
 
           simplification_phase "list_analysis" (PFS.length lpfs) (fun () ->
