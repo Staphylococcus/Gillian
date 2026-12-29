@@ -61,11 +61,21 @@ module Make (Annot : Annot.S) = struct
       in
       compilation_error msg
 
+  (* The parser adds declarations left to right. Iteration visits the newest
+     binding first, so reinserting once restores source order for each name. *)
+  let ordered_preds transform preds =
+    let ordered = Hashtbl.create Config.small_tbl_size in
+    Hashtbl.iter
+      (fun name pred -> Hashtbl.add ordered name (transform name pred))
+      preds;
+    ordered
+
   let parse_eprog_from_string str : parsing_result Gillian_result.t =
     let+ labeled_prog, init_data =
       parse_from_string GIL_Parser.gmain_target str
     in
-    { labeled_prog; init_data }
+    let preds = ordered_preds (fun _ pred -> pred) labeled_prog.preds in
+    { labeled_prog = { labeled_prog with preds }; init_data }
 
   let get_callees (proc : ('a, 'b) Proc.t) : string list =
     Array.to_list proc.proc_body
@@ -92,19 +102,15 @@ module Make (Annot : Annot.S) = struct
     procs'
 
   let trans_preds preds path internal_file =
-    let preds' = Hashtbl.create Config.small_tbl_size in
-    let () =
-      Hashtbl.iter
-        (fun name (pred : Pred.t) ->
-          let pred_source_path =
-            if SS.mem name !Parser_state.preds_with_no_paths then None
-            else Some path
-          in
-          let pred_internal = pred.pred_internal || internal_file in
-          Hashtbl.add preds' name { pred with pred_source_path; pred_internal })
-        preds
-    in
-    preds'
+    ordered_preds
+      (fun name (pred : Pred.t) ->
+        let pred_source_path =
+          if SS.mem name !Parser_state.preds_with_no_paths then None
+          else Some path
+        in
+        let pred_internal = pred.pred_internal || internal_file in
+        { pred with pred_source_path; pred_internal })
+      preds
 
   let trans_lemmas lemmas path internal_file =
     let lemmas' = Hashtbl.create Config.small_tbl_size in
@@ -271,7 +277,7 @@ module Make (Annot : Annot.S) = struct
       Gillian_result.try_ (fun () ->
           (match !Config.current_exec_mode with
           | Verification -> Prog.validate_declarations prog
-          | BiAbduction -> Prog.validate_predicate_headers prog
+          | BiAbduction -> Prog.validate_predicate_headers prog.preds
           | Concrete | Symbolic -> ());
           Ok ())
     in

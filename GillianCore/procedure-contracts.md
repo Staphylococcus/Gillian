@@ -114,6 +114,14 @@ paths and locations identify declarations for diagnostics. They do not
 grant proof permissions. The [linking controls](../Gillian-JS/regressions/total-report/declaration_linking.py)
 exercise local and imported declarations in both orders.
 
+The [direct verification tests](test/total_case_tests.ml) cover two more
+entry points in the regression matrix.
+
+| Row | Required behavior |
+| --- | --- |
+| L11 · Direct verification and matching plans | When callers skip preprocessing, plan every clause under the same header and use that definition at runtime. For `P(x)` allowing 0 or 1, returning `x` proves neither constant in either declaration order. A plan for a single clause cannot override the join. |
+| L12 · String and file parsing | Both parsers preserve the order of local declarations and of alternatives within each declaration. Joining concatenates these lists in that order. |
+
 ### JavaScript scope across POST alternatives
 
 [JavaScript lowering](../Gillian-JS/lib/JSLogic/JSSpec.ml) must track which

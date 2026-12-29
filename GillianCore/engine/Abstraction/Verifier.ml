@@ -1260,6 +1260,10 @@ struct
       (lnames_to_verify : SS.t) : annot MP.prog * t list * t list =
     Preparation_provenance.preparing ~procedures:pnames_to_verify
       ~lemmas:lnames_to_verify @@ fun () ->
+    (* Prepare raw siblings once so test generation and execution can share
+       the same predicate plans through init_prog below. *)
+    let preds = LogicPreprocessing.predicates_for_planning prog.preds in
+    let prog = { prog with preds } in
     let ipreds = MP.init_preds prog.preds in
     match ipreds with
     | Error (e, loc) ->

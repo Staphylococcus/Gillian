@@ -120,7 +120,7 @@ let header_conditions (pred : Pred.t) =
   in
   (guard, facts)
 
-let validate_predicate_headers (prog : ('a, 'b) t) =
+let validate_predicate_headers preds =
   (* Joining keeps one interface. Reject conflicts before type elaboration
      can impose the first declaration's types on every alternative. *)
   let check name (first : Pred.t) (pred : Pred.t) =
@@ -130,7 +130,7 @@ let validate_predicate_headers (prog : ('a, 'b) t) =
         | Some _ as loc -> loc
         | None ->
             List.find_map (fun (p : Pred.t) -> p.pred_loc)
-              (Hashtbl.find_all prog.preds name)
+              (Hashtbl.find_all preds name)
       in
       raise (Gillian_result.Exc.compilation_error ?loc msg)
     in
@@ -154,9 +154,9 @@ let validate_predicate_headers (prog : ('a, 'b) t) =
   in
   Hashtbl.iter
     (fun name pred ->
-      let first = Hashtbl.find prog.preds name in
+      let first = Hashtbl.find preds name in
       if first != pred then check name first pred)
-    prog.preds
+    preds
 
 let validate_declarations (prog : ('a, 'b) t) =
   (* Lookup chooses one binding, but iteration visits every binding. A
@@ -170,7 +170,7 @@ let validate_declarations (prog : ('a, 'b) t) =
              ("Duplicate axiomatic specification for " ^ name));
       Hashtbl.add seen name ())
     prog.only_specs;
-  validate_predicate_headers prog
+  validate_predicate_headers prog.preds
 
 let get_specs ?(prefer_procedure_specs = false) (prog : ('a, 'b) t) : Spec.t list =
   (* A total body proof and its summary must use the same attached contract.

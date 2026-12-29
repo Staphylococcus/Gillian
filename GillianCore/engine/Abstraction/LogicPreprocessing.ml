@@ -761,17 +761,8 @@ let unfold_proc
   in
   { proc with proc_spec = new_spec; proc_body = new_body }
 
-let explicit_param_types
-    (procs : (string, ('a, int) Proc.t) Hashtbl.t)
-    (preds : (string, Pred.t) Hashtbl.t)
-    (lemmas : (string, Lemma.t) Hashtbl.t) :
-    (string, ('a, int) Proc.t) Hashtbl.t
-    * (string, Pred.t) Hashtbl.t
-    * (string, Lemma.t) Hashtbl.t =
+let type_and_join_predicates preds =
   let copy_preds = Hashtbl.create small_tbl_size in
-  let copy_procs = Hashtbl.create small_tbl_size in
-  let copy_lemmas = Hashtbl.create small_tbl_size in
-
   let join_preds (pred1 : Pred.t) (pred2 : Pred.t) : Pred.t =
     L.tmi (fun fmt -> fmt "Join preds: %s, %s" pred1.pred_name pred2.pred_name);
     if
@@ -835,6 +826,19 @@ let explicit_param_types
       | Failure reason ->
           raise (Failure ("Error in predicate " ^ name ^ ": " ^ reason)))
     preds;
+
+  copy_preds
+
+let explicit_param_types
+    (procs : (string, ('a, int) Proc.t) Hashtbl.t)
+    (preds : (string, Pred.t) Hashtbl.t)
+    (lemmas : (string, Lemma.t) Hashtbl.t) :
+    (string, ('a, int) Proc.t) Hashtbl.t
+    * (string, Pred.t) Hashtbl.t
+    * (string, Lemma.t) Hashtbl.t =
+  let copy_preds = type_and_join_predicates preds in
+  let copy_procs = Hashtbl.create small_tbl_size in
+  let copy_lemmas = Hashtbl.create small_tbl_size in
 
   Hashtbl.iter
     (fun name (proc : ('a, int) Proc.t) ->
@@ -985,40 +989,7 @@ let validate_source_posts (spec : Spec.t) =
          ~in_target:spec.spec_name ?loc:spec.spec_location
          ("Specification without post-condition for function " ^ spec.spec_name))
 
-let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
-  (* Direct callers may bypass both linking and case creation. *)
-  if Exec_mode.is_verification_exec !Config.current_exec_mode && Option.is_none cases
-  then Prog.validate_declarations prog;
-  Total_cases.with_input_names cases @@ fun () ->
-  Preparation_provenance.with_preprocess prog @@ fun () ->
-  (* Unfolding can discard an entire case when its precondition is infeasible. *)
-  List.iter validate_source_posts
-    (Prog.get_specs ~prefer_procedure_specs:!Config.Verification.total prog);
-  L.Phase.with_normal ~title:"Logic preprocessing" @@ fun () ->
-  Prog_env.using_prog prog @@ fun () ->
-  let procs = prog.procs in
-  let preds = prog.preds in
-  let lemmas = prog.lemmas in
-  let onlyspecs = prog.only_specs in
-  (* Reject metadata on declarations without a checked procedure body. The
-     public posts alone remain the caller semantics, including after unfolding. *)
-  let check_scope spec =
-    List.iter (fun (s : Spec.st) ->
-      Spec.validate_verifier_scope ~exact_target:true s;
-      if Option.is_some s.ss_verifier_scope &&
-         (not spec.Spec.spec_to_verify || spec.spec_name = !Config.entry_point)
-      then invalid_arg "Verifier scope metadata requires a verified non-main body")
-      spec.Spec.spec_sspecs
-  in
-  Hashtbl.iter (fun _ (p : ('a, int) Proc.t) ->
-    Option.iter check_scope p.proc_spec) procs;
-  Hashtbl.iter (fun _ (s : Spec.t) ->
-    if List.exists (fun (c : Spec.st) -> Option.is_some c.ss_verifier_scope)
-         s.spec_sspecs then
-      invalid_arg "Verifier scope metadata is not allowed on only-spec declarations")
-    onlyspecs;
-  InadmissibleOrigin.prepare preds;
-
+let restrict_total_predicates preds =
   (* User facts and purity annotations are proof hints, not axioms for total
      verification. Keep definitions unchanged. Parameter type facts added below
      are justified by the same types explicitly added to every definition. *)
@@ -1056,7 +1027,82 @@ let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog
              Pred.pred_facts = [];
              pred_pure = pred.pred_pure && resource_free name;
            })
-       preds);
+       preds)
+
+let domain_visitor preds' =
+  object
+    inherit [_] Visitors.endo
+
+    method! visit_assertion () a =
+      (* Invariants and macro assertions need the same declared predicate
+         parameter types already elaborated in specs and definitions. *)
+      let a =
+        match Pred.extend_asrt_pred_types preds' a with
+        | Ok a -> a
+        | Error msg ->
+            raise
+              (Gillian_result.Exc.analysis_failure ~is_preprocessing:true
+                 msg)
+      in
+      Totality.preserve_assertion_domains a
+  end
+
+(* Raw matching-plan clients can bypass preprocessing. Only elaborate tables
+   that still contain siblings. Re-elaborating a prepared table would duplicate
+   type facts and domain checks. Never change the caller's raw declarations. *)
+let predicates_for_planning preds =
+  let has_siblings name =
+    match Hashtbl.find_all preds name with _ :: _ :: _ -> true | _ -> false
+  in
+  if not (Seq.exists has_siblings (Hashtbl.to_seq_keys preds)) then preds
+  else (
+    Prog.validate_predicate_headers preds;
+    let preds = Hashtbl.copy preds in
+    restrict_total_predicates preds;
+    let joined = type_and_join_predicates preds in
+    (if !Config.Verification.total then (
+       let preserve = domain_visitor joined in
+       Hashtbl.filter_map_inplace
+         (fun _ p -> Some (preserve#visit_pred () p))
+         joined));
+    add_closing_tokens joined;
+    joined)
+
+let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
+  (* Direct callers may bypass both linking and case creation. *)
+  if Exec_mode.is_verification_exec !Config.current_exec_mode && Option.is_none cases
+  then Prog.validate_declarations prog;
+  Total_cases.with_input_names cases @@ fun () ->
+  Preparation_provenance.with_preprocess prog @@ fun () ->
+  (* Unfolding can discard an entire case when its precondition is infeasible. *)
+  List.iter validate_source_posts
+    (Prog.get_specs ~prefer_procedure_specs:!Config.Verification.total prog);
+  L.Phase.with_normal ~title:"Logic preprocessing" @@ fun () ->
+  Prog_env.using_prog prog @@ fun () ->
+  let procs = prog.procs in
+  let preds = prog.preds in
+  let lemmas = prog.lemmas in
+  let onlyspecs = prog.only_specs in
+  (* Reject metadata on declarations without a checked procedure body. The
+     public posts alone remain the caller semantics, including after unfolding. *)
+  let check_scope spec =
+    List.iter (fun (s : Spec.st) ->
+      Spec.validate_verifier_scope ~exact_target:true s;
+      if Option.is_some s.ss_verifier_scope &&
+         (not spec.Spec.spec_to_verify || spec.spec_name = !Config.entry_point)
+      then invalid_arg "Verifier scope metadata requires a verified non-main body")
+      spec.Spec.spec_sspecs
+  in
+  Hashtbl.iter (fun _ (p : ('a, int) Proc.t) ->
+    Option.iter check_scope p.proc_spec) procs;
+  Hashtbl.iter (fun _ (s : Spec.t) ->
+    if List.exists (fun (c : Spec.st) -> Option.is_some c.ss_verifier_scope)
+         s.spec_sspecs then
+      invalid_arg "Verifier scope metadata is not allowed on only-spec declarations")
+    onlyspecs;
+  InadmissibleOrigin.prepare preds;
+
+  restrict_total_predicates preds;
 
   let procs', preds', lemmas' = explicit_param_types procs preds lemmas in
   InadmissibleOrigin.record_table "typed" preds';
@@ -1073,24 +1119,7 @@ let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog
      unused argument or reduction can erase a partial subexpression. *)
   let () =
     if !Config.Verification.total then (
-      let preserve =
-        object
-          inherit [_] Visitors.endo
-
-          method! visit_assertion () a =
-            (* Invariants and macro assertions need the same declared predicate
-               parameter types already elaborated in specs and definitions. *)
-            let a =
-              match Pred.extend_asrt_pred_types preds' a with
-              | Ok a -> a
-              | Error msg ->
-                  raise
-                    (Gillian_result.Exc.analysis_failure ~is_preprocessing:true
-                       msg)
-            in
-            Totality.preserve_assertion_domains a
-        end
-      in
+      let preserve = domain_visitor preds' in
       Hashtbl.filter_map_inplace
         (fun _ p -> Some (preserve#visit_proc () p))
         procs';
