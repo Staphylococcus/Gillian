@@ -23,7 +23,9 @@ module type S = sig
   module Val : Val.S with type t = vt
   module Store : Store.S with type t = store_t and type vt = vt
 
-  type invariant_frame = { frame : state_t; rank : (Type.t * Expr.t) option }
+  type invariant_frame =
+    | Abstract of { frame : state_t; rank : (Type.t * Expr.t) option }
+    | Exact of int
   type invariant_frames = (string * invariant_frame) list
   type err_t = (vt, state_err_t) Exec_err.t [@@deriving show, yojson]
 

@@ -792,7 +792,8 @@ proc create_arguments_object (argList) {
 			(* Loop through values *)
 			indx := len - 1;
 
-	loop:	goto [0 <= indx] head call;
+	loop:	variant(as_int (indx + 1));
+			goto [0 <= indx] head call;
 	head:	ret := "i__toString" (indx) with elab;
 			ret := "defineOwnProperty" (obj, ret, {{ "d", l-nth (argList, indx), true, true, true }}, false) with elab;
 			indx := indx - 1;

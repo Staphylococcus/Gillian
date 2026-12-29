@@ -17,6 +17,7 @@ type t =
   | GUnfold of string  (** Global Unfold *)
   | ApplyLem of string * Expr.t list * string list  (** Apply lemma *)
   | SepAssert of Asrt.t * string list  (** Assert *)
+  | LoopVariant of Expr.t  (** Check each iteration without abstraction *)
   | Invariant of Asrt.t * string list * Expr.t option  (** Invariant *)
   | InvariantListLength of Asrt.t * string list * string
       (** Exact List-length loop measure; proof syntax only. *)
@@ -54,6 +55,7 @@ let pp fmt (lcmd : t) : unit =
       Fmt.pf fmt "apply %s(%a) %a" lem_name pp_args lparams pp_binders binders
   | SepAssert (a, binders) ->
       Fmt.pf fmt "sep_assert (%a) %a" Asrt.pp a pp_binders binders
+  | LoopVariant e -> Fmt.pf fmt "variant(%a)" Expr.pp e
   | Invariant (a, binders, rank) ->
       Fmt.pf fmt "invariant %a %a%a" (Fmt.parens Asrt.pp) a pp_binders binders
         (Fmt.option (fun fmt e -> Fmt.pf fmt " variant(%a)" Expr.pp e))

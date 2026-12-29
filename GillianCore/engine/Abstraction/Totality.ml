@@ -511,8 +511,8 @@ let variant (spec : Spec.t) =
   rank
 
 (* Derive a natural-loop hierarchy from the actual GIL control flow. Each
-   cyclic component has one entry through a ranked invariant. Removing that
-   header leaves only acyclic paths or recursively checked inner components. *)
+   cyclic component has one ranked header (inductive invariant or exact
+   iteration). Removing it leaves acyclic paths or checked inner components. *)
 let prepare_loops
     ?(defer_cycle = fun _ message -> unsupported message)
     ~set_loop_info
@@ -688,7 +688,7 @@ let prepare_loops
   let headers = Hashtbl.create 0 in
   let ranked i =
     match body.(i) with
-    | _, _, Logic (SL (Invariant (_, _, Some _))) -> true
+    | _, _, Logic (SL (Invariant (_, _, Some _) | LoopVariant _)) -> true
     | _ -> false
   in
   let rec discover parents nodes =
@@ -780,6 +780,11 @@ let prepare_loops
                  ^ " loop variant must use only program variables or logical \
                     binders captured by its invariant.");
               Cmd.Logic (SL (Invariant (a, binders, Some rank)))
+          | Logic (SL (LoopVariant _))
+            when reachable.(i) && not (Hashtbl.mem headers i) ->
+              unsupported
+                (proc.proc_name
+               ^ " has a standalone variant outside a loop header.")
           (* Third reachability use: a dead invariant remains verbatim with
              empty metadata; every reachable unmatched invariant still fails. *)
           | Logic (SL (Invariant _)) when reachable.(i) ->
@@ -836,7 +841,7 @@ let check_command ~is_action_total name (cmd : int Cmd.t) =
   | Logic
       ( Assert _ | If _ | Macro _
       | SL (ApplyLem _ | Fold _ | Unfold _ | GUnfold _ | SepAssert _) )
-  | Logic (SL (Invariant (_, _, Some _))) -> None
+  | Logic (SL (Invariant (_, _, Some _) | LoopVariant _)) -> None
   | _ ->
       unsupported
         (Fmt.str "%s contains an operation outside the totality fragment: %a"
@@ -864,7 +869,8 @@ let check_macro prog name =
 let check_closed_logic cmd =
   if !Config.Verification.closed_entry then
     match cmd with
-    | LCmd.Assert _ | If _ | Macro _ | SL (GUnfold _ | Invariant _ | Unfold _)
+    | LCmd.Assert _ | If _ | Macro _
+    | SL (GUnfold _ | Invariant _ | LoopVariant _ | Unfold _)
       -> ()
     | _ ->
         unsupported

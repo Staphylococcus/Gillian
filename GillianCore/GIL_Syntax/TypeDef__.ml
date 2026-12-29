@@ -194,6 +194,7 @@ and slcmd =
   | GUnfold of string
   | ApplyLem of string * expr list * string list
   | SepAssert of assertion * string list
+  | LoopVariant of expr
   | Invariant of assertion * string list * expr option
   | Consume of assertion * string list
   | Produce of assertion

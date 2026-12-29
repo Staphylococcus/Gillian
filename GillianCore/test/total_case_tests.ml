@@ -1784,4 +1784,70 @@ proc answer(y) { ret := y; return };
       ("reverse execution", fun () -> reorder true);
       ("two lemma cases", fun () -> lemma_cases true);
       ("two lemma cases without unfolding", fun () -> lemma_cases false);
+      ( "exact variants track nested iterations independently",
+        check_call
+          {|
+spec answer()
+[[ emp ]] [[ (ret == 4i) ]] normal
+proc answer() {
+  ret := 0i; n := 2i;
+outer: variant(n); goto [n i> 0i] start done;
+start: m := 2i;
+inner: variant(m); goto [m i> 0i] step next;
+step: ret := ret i+ 1i; m := m i- 1i; goto inner;
+next: n := n i- 1i; goto outer;
+done: return
+};
+|}
+          `Valid );
+      ( "exact variants reject a negative final rank",
+        check_call
+          {|
+spec answer()
+[[ emp ]] [[ (ret == 1i) ]] normal
+proc answer() {
+  n := 1i;
+head: variant(n); goto [n i> 0i] step done;
+step: n := n i- 2i; goto head;
+done: ret := 1i; return
+};
+|}
+          `Wrong );
+      ( "symbolic iteration counts require an inductive proof",
+        check_call
+          {|
+spec answer(n)
+[[ (n == #n) * types(#n : Int) ]] [[ (ret == 0i) ]] normal
+proc answer(n) {
+head: variant(n); goto [n i> 0i] step done;
+step: n := n i- 1i; goto head;
+done: ret := 0i; return
+};
+|}
+          `Unsupported );
+      ( "a standalone variant must head a loop",
+        check_call
+          {|
+spec answer()
+[[ emp ]] [[ (ret == 0i) ]] normal
+proc answer() { variant(1i); ret := 0i; return };
+|}
+          `Unsupported );
+      ( "inductive frames restore inside exact iterations",
+        check_call
+          {|
+spec answer()
+[[ emp ]] [[ (ret == 2i) ]] normal
+proc answer() {
+  ret := 0i; n := 2i;
+outer: variant(n); goto [n i> 0i] start done;
+start: m := 2i;
+inner: invariant ((0i i<= m) * types(m : Int)) [bind: m] variant(m);
+  goto [m i> 0i] step next;
+step: m := m i- 1i; goto inner;
+next: ret := ret i+ 1i; n := n i- 1i; goto outer;
+done: return
+};
+|}
+          `Valid );
     ]
