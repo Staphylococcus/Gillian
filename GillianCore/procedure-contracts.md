@@ -181,7 +181,9 @@ In partial verification, a direct call or `Apply` outside an `incomplete`
 summary's arity goes straight to the executable body. Even a successful PRE
 match on adapted arguments would describe a different call. Use the existing
 recursive expansion budget for this fallback and report unsupported (124)
-on exhaustion. A complete summary, a bodyless declaration or a parallel
+on exhaustion. If the path reaches the branch limit during the fallback
+or after the body returns, report unsupported (124) instead of dropping
+the proof obligation. A complete summary, a bodyless declaration or a parallel
 member still requires the exact count. Exact calls retain the usual PRE
 matching and incomplete-spec fallback.
 

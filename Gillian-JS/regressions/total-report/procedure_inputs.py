@@ -322,6 +322,28 @@ done: ret := args; return
     check(cycle, 124, *flags, message="incomplete summary fallback exhausted")
 
 
+def fallback_budget(flags):
+    # Each successful id summary consumes one branch. The default limit is
+    # 100. Exhaustion can happen in the helper or after it returns.
+    source = """spec id() [[ emp ]] [[ (ret == 1i) ]] normal
+proc id() { ret := 1i; return };
+incomplete spec helper(x) [[ (x == DEPTH) ]] [[ (ret == {{ x }}) ]] normal
+proc helper(x) {
+  a := args; goto [a == {{ DEPTH }}] done step;
+step: goto [x i> 0i] recurse done;
+recurse: y := "id"(); z := "helper"(x i- 1i, 1i);
+done: ret := args; return
+};
+spec caller() [[ emp ]] [[ (ret == {{ 999i }}) ]] normal
+proc caller() { ret := "helper"(DEPTH, 1i); AFTER return };"""
+    near_limit = source.replace("DEPTH", "99i")
+    check(near_limit.replace("AFTER", ""), 1, *flags,
+          message="Couldn't satisfy postcondition")
+    for program in [source.replace("DEPTH", "100i").replace("AFTER", ""),
+                    near_limit.replace("AFTER", 'y := "id"();')]:
+        check(program, 124, *flags, message="branch budget exhausted after incomplete summary fallback")
+
+
 def recursive_arity(flags):
     source = """spec count(n)
 [[ (n == #n) * types(#n : Int) * (0i i<= #n) ]]
@@ -462,6 +484,7 @@ if __name__ == "__main__":
     for flags in [[], ["--no-unfold"]]:
         arity(flags)
         incomplete_arity(flags)
+        fallback_budget(flags)
         recursive_arity(flags)
         raw_arity(flags)
         lemma_scope(flags)

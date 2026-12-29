@@ -84,6 +84,7 @@ struct
       next_idx : int;
       loop_ids : string list;
       branch_count : int;
+      arity_fallback : bool; [@default false]
       prev_cmd_report_id : Logging.Report_id.t option;
       branch_case : branch_case option;
       branch_path : branch_path;
@@ -112,6 +113,7 @@ struct
       next_idx : int;
       loop_ids : string list;
       branch_count : int;
+      arity_fallback : bool; [@default false]
       branch_path : branch_path;
       prev_cmd_report_id : Logging.Report_id.t option;
       loc : Location.t option;
@@ -130,6 +132,13 @@ struct
       | ConfCont _ -> Fmt.pf fmt "Cont"
       | ConfFinish _ -> Fmt.pf fmt "Finish"
       | ConfSusp _ -> Fmt.pf fmt "Susp"
+
+    (* The original call remains part of this proof path after its body
+       returns. A later branch cutoff must not turn it into a success. *)
+    let after_arity_fallback = function
+      | ConfCont c -> ConfCont { c with arity_fallback = true }
+      | ConfSusp c -> ConfSusp { c with arity_fallback = true }
+      | (ConfErr _ | ConfFinish _) as c -> c
 
     let make_cont
         ~state
@@ -158,6 +167,7 @@ struct
           next_idx;
           loop_ids;
           branch_count;
+          arity_fallback = false;
           branch_path;
           loc;
           prev_cmd_report_id;
@@ -862,6 +872,7 @@ struct
           next_idx = st.i;
           branch_path = st.branch_path;
           branch_count = st.b_counter;
+          arity_fallback = false;
           loc = st.last_known_loc;
           prev_cmd_report_id = st.prev_cmd_report_id;
         }
@@ -1204,7 +1215,7 @@ struct
                           if Call_stack.recursive_depth cs pid >= !Config.max_branching then
                             raise (Gillian_result.Exc.Gillian_error (OperationError
                               (pid ^ " incomplete summary fallback exhausted the expansion budget.")));
-                          symb_exec_proc ()
+                          List.map CConf.after_arity_fallback (symb_exec_proc ())
                       | _ -> reject_summary_arity pid)
                   | Some args ->
                       (match prog.totality with
@@ -2677,6 +2688,10 @@ struct
           protected_evaluate_cmd prog state cs iframes prev prev_loop_ids i
             b_counter loc parent_id_ref branch_path branch_case laction_fuel
         in
+        let next_confs =
+          if cconf.arity_fallback then List.map CConf.after_arity_fallback next_confs
+          else next_confs
+        in
         continue_or_pause ~new_confs:true next_confs
           (fun ?selector () -> f (next_confs @ rest_confs) selector results)
           eval_step_state
@@ -2802,6 +2817,7 @@ struct
             ?prev_cmd_report_id ~loop_ids ~next_idx ~branch_count ~branch_path
             ()
         in
+        let conf = if cconf.arity_fallback then CConf.after_arity_fallback conf else conf in
         L.(
           verbose (fun m ->
               m "Suspending a computation that was trying to call %s" fid));
@@ -2862,6 +2878,9 @@ struct
               Handle_conf.cont c eval_step_state
           | Some (ConfCont _) when !Config.Verification.total ->
               stop_path "exploration budget exhausted; totality proof is incomplete."
+          | Some (ConfCont { arity_fallback = true; _ }) ->
+              raise (Gillian_result.Exc.Gillian_error (OperationError
+                "branch budget exhausted after incomplete summary fallback."))
           | Some (ConfCont c) -> Handle_conf.max_branch c eval_step_state
           | Some (ConfErr c) -> Handle_conf.err c eval_step_state
           | Some (ConfFinish c) -> Handle_conf.finish c eval_step_state
