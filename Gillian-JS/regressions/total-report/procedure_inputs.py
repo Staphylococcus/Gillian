@@ -181,6 +181,66 @@ proc caller() { ret := 1i; return };
           message="MP failed for predicate Other")
 
 
+def rejected_axiom(flags):
+    source = """pred P(): types(x : Int);
+axiomatic spec helper() [[ P() ]] [[ (ret == 1i) ]] normal
+proc helper() { ret := 1i; return };
+spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { ret := 1i; return };
+"""
+    rows = check(source, 124, *flags, expected={HELPER: "unknown", CALLER: "proved"})
+    assert rows[HELPER]["reason"] == "Skipped verification"
+    check(source, 0, *flags, "--proc=caller", expected={CALLER: "proved"})
+    # The attached caller spec owns one case, regardless of the fallback's size.
+    fallback = "axiomatic spec caller() [[ P() ]] [[ emp ]] normal; [[ emp ]] [[ emp ]] normal\n"
+    check(fallback + source, 124, *flags, expected={HELPER: "unknown", CALLER: "proved"})
+
+
+def forced_parallel(flags):
+    source = """axiomatic spec helper() [[ emp ]] [[ (ret == 1i) ]] normal
+spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { par [ret := "helper"()]; return };
+"""
+    for following in ["", 'ret := "helper"(); ']:
+        program = source.replace("return", following + "return")
+        check(program, 0, *flags, message="All specs succeeded")
+        check(program.replace("par [", "symb_exec; par ["), 124, *flags,
+              message="symb_exec cannot execute parallel calls")
+
+
+def imported_predicates(flags):
+    source = """import verify "helper.gil";
+spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { ret := 1i; return };
+"""
+    helper = """spec helper() [[ P() ]] [[ (ret == 1i) ]] normal
+proc helper() { ret := 1i; return };
+"""
+    reason = "predicate P: undeclared input x"
+    for clauses in ["pred P(): emp; pred P(): (x == 1i);",
+                    "pred P(): (x == 1i); pred P(): emp;"]:
+        unit = clauses + "\n" + helper
+        rows = check(source, 1, *flags, imports=unit,
+                     expected={HELPER: "unproved", CALLER: "proved"})
+        rejected(rows[HELPER], reason)
+        check(source, 1, *flags, imports=unit, message=reason)
+        check(source + "pred P(): emp;", 0, *flags, imports=unit,
+              expected={HELPER: "proved", CALLER: "proved"})
+
+    # Both alternatives must reach verification, even after scope checks pass.
+    unfold = "unfold Choice(x); " if flags else ""
+    unit = f"""pred Choice(x): (x == 0i);
+pred Choice(x): (x == 1i);
+spec helper(x) [[ Choice(x) ]] [[ (ret == x) ]] normal
+proc helper(x) {{ {unfold}ret := x; return }};
+"""
+    check(source, 0, *flags, imports=unit, expected={HELPER: "proved", CALLER: "proved"})
+    for value in ["0i", "1i"]:
+        check(source, 1, *flags, imports=unit.replace("ret == x", "ret == " + value),
+              message="Couldn't satisfy postcondition",
+              expected={HELPER: "unproved", CALLER: "proved"})
+
+
 def rejected_declaration(flags):
     source = """axiomatic spec helper() [[ (x == 1i) ]] [[ (ret == 1i) ]] normal
 spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
@@ -389,6 +449,9 @@ for flags in [[], ["--no-unfold"]]:
         calls(flags, apply, arg)
     interfaces(flags)
     rejected_predicates(flags)
+    rejected_axiom(flags)
+    forced_parallel(flags)
+    imported_predicates(flags)
     rejected_declaration(flags)
     duplicate_axioms(flags)
     forced_axiom(flags)

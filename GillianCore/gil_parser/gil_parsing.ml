@@ -246,7 +246,15 @@ module Make (Annot : Annot.S) = struct
     in
     let id x = x in
     combine prog.procs other_prog.procs transform_proc "procedure";
-    combine prog.preds other_prog.preds id "predicate";
+    (* Import the winning file's entire predicate in local binding order.
+       Preprocessing checks and joins its declarations together. *)
+    Hashtbl.iter
+      (fun name _ ->
+        if not (Hashtbl.mem prog.preds name) then
+          Hashtbl.find_all other_prog.preds name
+          |> List.rev
+          |> List.iter (Hashtbl.add prog.preds name))
+      other_prog.preds;
     combine prog.only_specs other_prog.only_specs id "spec-only procedure";
     combine prog.lemmas other_prog.lemmas id "lemmas";
     combine prog.macros other_prog.macros id "macro";

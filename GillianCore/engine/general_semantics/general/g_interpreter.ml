@@ -1065,12 +1065,15 @@ struct
             in
             success_confs @ error_confs
 
-        let f x pid v_args j subst eval_state =
-          let { prog; cs; state; _ } = eval_state in
-          (* Consume the directive on this call, even when validation
-             removed its summary or the body makes another call. *)
+        (* Consume the directive before looking up any summaries or bodies. *)
+        let take_symb_exec () =
           let force_body = !symb_exec_next in
           symb_exec_next := false;
+          force_body
+
+        let f x pid v_args j subst eval_state =
+          let { prog; cs; state; _ } = eval_state in
+          let force_body = take_symb_exec () in
           let pid = get_pid_or_error pid state in
 
           let spec, params = get_spec_and_params prog pid state in
@@ -1286,6 +1289,10 @@ struct
             success_confs @ error_confs
 
         let par_f fcs eval_state =
+          if Exec_mode.is_verification_exec !Config.current_exec_mode
+             && take_symb_exec () then
+            raise (Gillian_result.Exc.Gillian_error (OperationError
+              "symb_exec cannot execute parallel calls. Parallel calls require summaries."));
           let { prog; state; _ } = eval_state in
           let fcs =
             List.map

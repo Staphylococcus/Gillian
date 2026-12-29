@@ -56,6 +56,8 @@ during heap reasoning and keep them distinct from source names.
    follow predicate calls transitively, even with unfolding off. Visit each
    source declaration once per traversal to handle cycles. Complete these
    checks before joining declarations, dropping facts or expanding calls.
+   Import all declarations of a predicate from the first file that defines
+   it. Keep the importing file's own definitions when they take precedence.
    Require unique names across each declaration's full
    [parameter list](GIL_Syntax/Pred.ml), including inputs and outputs
    together. Calls may repeat arguments.
@@ -120,7 +122,9 @@ summary's domain by adapting the argument list. A `symb_exec` directive
 requires an executable body, even at matching arity. If only an axiom
 exists, verification reports unsupported (124).
 
-Partial `par` uses summaries only. In `par_f`, check every member's original
+Partial `par` uses summaries only. If `symb_exec` targets a `par` command,
+consume the directive and report unsupported (124) for the whole command.
+In `par_f`, check every member's original
 argument count, summary eligibility and bindings before `build_args` or
 `run_par_spec`. If any member lacks a usable summary or has mismatched
 arity, report unsupported for the whole command (124). Never execute

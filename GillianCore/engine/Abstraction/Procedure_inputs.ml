@@ -61,6 +61,18 @@ let check_pre preds inputs pre =
   in
   assertion "" inputs pre
 
+(* In total mode an attached contract owns all case indices for its name. *)
+let iter_effective_axioms (prog : ('a, int) Prog.t) f =
+  Hashtbl.iter
+    (fun name spec ->
+      let proc = Prog.get_proc prog name in
+      if
+        not
+          (!Config.Verification.total
+          && Option.is_some (Option.bind proc (fun p -> p.Proc.proc_spec)))
+      then f name proc spec)
+    prog.only_specs
+
 (* Restrict exclusions to the dependency graph of rejected preconditions.
    Any other reference, including from an executable body, keeps the entire
    referenced subgraph live. Work from source names before unfolding. *)
@@ -94,17 +106,21 @@ let isolate_predicates cases rejected (prog : ('a, int) Prog.t) =
     let candidates = closure candidates in
     let live = ref SS.empty in
     let keep names = live := SS.union names !live in
+    let usable name (spec : Spec.t) =
+      let spec_sspecs =
+        List.filteri
+          (fun i _ -> not (Total_cases.rejected_input cases name i))
+          spec.spec_sspecs
+      in
+      { spec with spec_sspecs }
+    in
     Hashtbl.iter (fun name (proc : ('a, int) Proc.t) ->
-        let usable (spec : Spec.t) =
-          let spec_sspecs = List.filteri
-            (fun i _ -> not (Total_cases.rejected_input cases name i))
-            spec.spec_sspecs in
-          { spec with spec_sspecs }
-        in
-        keep (refs#visit_proc () { proc with proc_spec = Option.map usable proc.proc_spec }))
+        let proc_spec = Option.map (usable name) proc.proc_spec in
+        keep (refs#visit_proc () { proc with proc_spec }))
       prog.procs;
+    iter_effective_axioms prog (fun name _ spec ->
+        keep (refs#visit_spec () (usable name spec)));
     let roots visit table = Hashtbl.iter (fun _ x -> keep (visit () x)) table in
-    roots refs#visit_spec prog.only_specs;
     roots refs#visit_lemma prog.lemmas;
     roots refs#visit_macro prog.macros;
     roots refs#visit_bispec prog.bi_specs;
@@ -161,15 +177,7 @@ let validate ?cases (prog : ('a, int) Prog.t) =
     (fun name (proc : (_, _) Proc.t) ->
       Option.iter (check bodies name (Some proc)) proc.proc_spec)
     prog.procs;
-  Hashtbl.iter
-    (fun name spec ->
-      let proc = Prog.get_proc prog name in
-      if
-        not
-          (!Config.Verification.total
-          && Option.is_some (Option.bind proc (fun p -> p.Proc.proc_spec)))
-      then check axioms name proc spec)
-    prog.only_specs;
+  iter_effective_axioms prog (check axioms);
   (* Never plan an invalid unchecked contract, even as an axiomatic fallback.
      Closed entry and ordinary body execution still need the actual code. *)
   let prog =
