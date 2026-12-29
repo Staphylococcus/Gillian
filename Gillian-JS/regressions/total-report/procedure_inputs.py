@@ -136,6 +136,49 @@ proc caller() {{ ret := 1i; return }};
             check(source, 1, *flags, *mode, "--proc=caller", message=reason)
 
 
+def reduced_scope(flags):
+    caller = """spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { ret := 1i; return };
+"""
+    for post, target in [
+        ("{{ #w }} == {{ 1i }}", "{{ #w }}"),
+        ("ret == {{ 1i i+ 1i, #w }}", "{{ 1i i+ 1i, #w }}"),
+    ]:
+        scope = "{{ 1i }}" if target == "{{ #w }}" else "{{ 2i, 1i }}"
+        source = f"""spec helper()
+[[ emp ]] [[ ({post}) ]] verify_scope(tmp; {target}) normal
+proc helper() {{ tmp := {scope}; ret := tmp; return }};
+""" + caller
+        for selected in ["helper", "caller"]:
+            opts = [*flags, "--proc=" + selected]
+            check(source, 0, *opts)
+            check(source, 0, *opts, expected={("procedure", selected, 0): "proved"})
+            # The witness alone cannot authorize a different source list.
+            detached = source.replace("tmp; " + target, "tmp; {{ 9i, #w }}")
+            for mode in [[], ["--total"]]:
+                check(detached, 1, *opts, *mode, message="target is not the public scope expression")
+
+
+def input_names(flags):
+    for header, formals, value, reason in [
+        ("(a,y,x)", "(a,x,y)", "1i", "position 2: contract y, procedure x"),
+        ("(a)", "(a,x)", "1i", "position 2: contract <missing>, procedure x"),
+        ("(a,y)", "(a)", "1i", "position 2: contract y, procedure <missing>"),
+        ('() raw_args("first", "extra")', "()", "extra", "surplus input occurs in body: extra"),
+        ('(x) raw_args("different")', "(x)", "1i", "position 1: contract x, raw_args different"),
+        ("(x) raw_args()", "(x)", "1i", "position 1: contract x, raw_args <missing>"),
+        ('(x) raw_args("x", "bad-slot")', "(x)", "1i", 'invalid input name "bad-slot"'),
+    ]:
+        source = f"""spec helper{header}
+[[ emp ]] [[ (ret == 1i) ]] normal
+proc helper{formals} {{ ret := {value}; return }};
+"""
+        check(source, 1, *flags, message=reason)
+        row = check(source, 1, *flags, expected={HELPER: "unproved"})[HELPER]
+        rejected(row, reason)
+        assert row["diagnostic"]["msg"].startswith("helper case 0 PRE: "), row
+
+
 def overlay(flags):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -208,5 +251,7 @@ if __name__ == "__main__":
         scopes(flags)
         imported_predicates(flags)
         unselected_metadata(flags)
+        reduced_scope(flags)
+        input_names(flags)
         overlay(flags)
     print("Procedure input controls passed")

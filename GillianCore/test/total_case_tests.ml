@@ -524,7 +524,7 @@ let direct_input_scope () =
   reject loc (fun () -> V.Debug.prepare_tests_for_prog ~init_data:() prog);
   reject loc (fun () -> V.Debug.get_tests_for_prog ~init_data:() prog);
   Hashtbl.replace prog.procs "answer" { proc with proc_name = "other" };
-  reject "answer case 0 PRE: contract name differs from procedure: answer"
+  reject "answer case 0 PRE: contract name differs from procedure: answer vs other"
     (fun () -> V.Debug.prepare_tests_for_prog ~init_data:() prog)
 
 let cyclic_input_scope () =

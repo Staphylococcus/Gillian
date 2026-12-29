@@ -93,11 +93,37 @@ proc answer() { scope := {{ 0i }}; ret := scope; return };
     -> ()
   | _ -> Alcotest.fail "expected no surviving alternative or scope witness"
 
+let reduced_scope_post () =
+  let open Total_case_tests in
+  let source = program {|
+spec answer()
+[[ emp ]] [[ ({{ #w }} == {{ 1i }}) ]] verify_scope(tmp; {{ #w }}) normal
+proc answer() { tmp := {{ 1i }}; ret := tmp; return };
+|} in
+  let prog = Engine.LogicPreprocessing.preprocess source true in
+  let validate prog = Engine.LogicPreprocessing.validate_inputs prog |> ignore in
+  validate prog;
+  (* Even the same reduced syntax is invalid when supplied directly as a
+     new source case. Sharing the program or scope binding grants no waiver. *)
+  let proc = Prog.get_proc_exn prog "answer" in
+  let spec = Option.get proc.proc_spec in
+  let reduced = List.hd spec.spec_sspecs in
+  let detached = { reduced with ss_posts = List.map Fun.id reduced.ss_posts } in
+  let proc_spec = Some { spec with spec_sspecs = [ detached ] } in
+  Hashtbl.replace prog.procs "answer" { proc with proc_spec };
+  match Utils.Gillian_result.try_ (fun () -> validate prog; Ok ()) with
+  | Error (AnalysisFailures [ { msg; _ } ]) ->
+      Alcotest.(check string) "direct source still requires the public target"
+        "Invalid verifier scope binding: target is not the public scope expression" msg
+  | Error e -> Alcotest.failf "%a" Utils.Gillian_result.Error.pp e
+  | Ok () -> Alcotest.fail "accepted detached scope target"
+
 let tests =
   [
     ("missing post with an infeasible precondition", `Quick, missing_post false);
     ("a valid sibling cannot hide a missing post", `Quick, missing_post true);
     ("postconditions after unfolding", `Quick, unfold_posts);
+    ("scope checks before and after reduction", `Quick, reduced_scope_post);
     ("impossible scope post with unfolding", `Quick, impossible_scope_post true);
     ( "impossible scope post without unfolding",
       `Quick,

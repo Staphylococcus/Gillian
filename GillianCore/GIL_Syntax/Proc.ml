@@ -196,8 +196,11 @@ let validate_raw_args ~macros proc =
           let module SS = Containers.SS in
           let surplus = List.filteri (fun i _ -> i >= List.length proc.proc_params) names |> SS.of_list in
           let check vars =
-            if not (SS.is_empty (SS.inter vars surplus)) then
-              invalid_arg "Invalid raw argument interface: surplus input occurs in body"
+            match SS.min_elt_opt (SS.inter vars surplus) with
+            | None -> ()
+            | Some name ->
+                invalid_arg
+                  ("Invalid raw argument interface: surplus input occurs in body: " ^ name)
           in
           let visitor = object
             inherit [_] Visitors.iter

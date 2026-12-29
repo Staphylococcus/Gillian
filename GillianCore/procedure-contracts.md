@@ -150,6 +150,14 @@ compilation must report unsupported (124). Neither path may write a weaker
 JSIL or GIL contract. Keep existing validation for explicit `verify_scope`
 metadata in GIL and overlays, including rejection of orphan witnesses.
 
+The [procedure input controls](../Gillian-JS/regressions/total-report/procedure_inputs.py)
+cover two diagnostic boundaries in the regression matrix.
+
+| Row | Required behavior |
+| --- | --- |
+| V6 · Scope after reduction | Require the exact public scope list in every source POST. Unfolding may decompose or simplify that list. Check that the witness survives in each remaining alternative. A new raw case still needs the exact list, even if it shares a witness with a previously checked case. |
+| V7 · Input names | Report the first mismatched position, counting from one, and both names. Use `<missing>` for an absent slot. For an illegal `raw_args` name or a surplus input in the body, identify that input. Retain the original zero-based case number and PRE location. |
+
 ### Argument count and result at a call
 
 [Body execution](engine/general_semantics/general/g_interpreter.ml) binds

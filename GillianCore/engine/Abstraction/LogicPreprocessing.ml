@@ -1071,9 +1071,22 @@ let predicates_for_planning preds =
     add_closing_tokens joined;
     joined)
 
+(* The same verifier API accepts source and preprocessed programs. Unfolding
+   can decompose a scope list in a public post. Only the immutable cases we
+   produced from checked source may use the witness check alone. Weak keys
+   keep neither a program nor its proof data alive between runs. *)
+module Reduced_scopes = Weak.Make (struct
+  type t = Spec.st
+
+  let equal a b = a == b
+  let hash = Hashtbl.hash
+end)
+
+let reduced_scopes = Reduced_scopes.create 16
+
 (* Inspect the linked declarations before input validation removes unavailable
    summaries or unfolding discards infeasible cases. *)
-let validate_source_contracts (prog : ('a, int) Prog.t) =
+let validate_source_contracts ~at_source (prog : ('a, int) Prog.t) =
   let reject (spec : Spec.t) msg =
     raise (Gillian_result.Exc.analysis_failure ~is_preprocessing:true
       ~in_target:spec.spec_name ?loc:spec.spec_location msg)
@@ -1081,7 +1094,11 @@ let validate_source_contracts (prog : ('a, int) Prog.t) =
   let check_body spec =
     validate_source_posts spec;
     List.iter (fun (s : Spec.st) ->
-      (try Spec.validate_verifier_scope ~exact_target:true s
+      let exact_target =
+        at_source || Option.is_none s.ss_verifier_scope
+        || not (Reduced_scopes.mem reduced_scopes s)
+      in
+      (try Spec.validate_verifier_scope ~exact_target s
        with Invalid_argument msg -> reject spec msg);
       if Option.is_some s.ss_verifier_scope &&
          (not spec.Spec.spec_to_verify || spec.spec_name = !Config.entry_point)
@@ -1099,7 +1116,7 @@ let validate_source_contracts (prog : ('a, int) Prog.t) =
 
 let validate_inputs ?cases prog =
   Prog.validate_declarations prog;
-  validate_source_contracts prog;
+  validate_source_contracts ~at_source:false prog;
   Procedure_inputs.validate ?cases prog
 
 let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
@@ -1108,7 +1125,7 @@ let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog
   then Prog.validate_declarations prog;
   Total_cases.with_input_names cases @@ fun () ->
   Preparation_provenance.with_preprocess prog @@ fun () ->
-  validate_source_contracts prog;
+  validate_source_contracts ~at_source:true prog;
   let prog =
     if Exec_mode.is_verification_exec !Config.current_exec_mode then
       Procedure_inputs.validate ?cases prog
@@ -1191,4 +1208,16 @@ let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog
     only_specs = onlyspecs';
   } in
   Preparation_provenance.preprocessed result ~unfold;
+  if unfold then
+    Hashtbl.iter
+      (fun _ (proc : ('a, int) Proc.t) ->
+        Option.iter
+          (fun (spec : Spec.t) ->
+            List.iter
+              (fun (s : Spec.st) ->
+                if Option.is_some s.ss_verifier_scope then
+                  Reduced_scopes.add reduced_scopes s)
+              spec.spec_sspecs)
+          proc.proc_spec)
+      result.procs;
   result

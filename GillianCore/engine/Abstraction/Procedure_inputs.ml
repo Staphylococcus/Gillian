@@ -13,15 +13,18 @@ let duplicate names =
 
 let interface ~macros name proc (spec : Spec.t) =
   let inputs = Spec.input_params spec in
+  let mismatch =
+    Option.bind proc (fun p ->
+        if p.Proc.proc_name <> name then
+          Some (Fmt.str "contract name differs from procedure: %s vs %s"
+                  spec.spec_name p.proc_name)
+        else
+          Spec.formal_mismatch spec ~label:"procedure" p.proc_params
+          |> Option.map (fun why -> "ordered formals differ at " ^ why))
+  in
   if spec.spec_name <> name then
     Some ("contract name differs: " ^ spec.spec_name)
-  else if Option.fold ~none:false ~some:(fun p -> p.Proc.proc_name <> name) proc
-  then Some ("contract name differs from procedure: " ^ spec.spec_name)
-  else if
-    Option.fold ~none:false
-      ~some:(fun p -> p.Proc.proc_params <> spec.spec_params)
-      proc
-  then Some "ordered formals differ from the procedure"
+  else if Option.is_some mismatch then mismatch
   else if List.mem Names.return_variable inputs then Some "reserved input ret"
   else
     match duplicate inputs with
