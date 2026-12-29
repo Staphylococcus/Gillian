@@ -47,23 +47,32 @@ during heap reasoning and keep them distinct from source names.
    and the table above, even for contradictory cases. Include linked imports,
    callable declarations, [checked overlays](../Gillian-JS/lib/Compiler/JS2GIL_ParserAndCompiler.ml)
    and direct verifier inputs. Reject duplicate inputs and reserve `ret` for
-   the result. For explicit abstract locations, also traverse reachable
-   predicate definitions, facts and guards once per predicate, even with
-   unfolding off. Attribute violations to each referring case. Preserve
-   [raw argument restrictions](GIL_Syntax/Proc.ml).
-2. **Recheck after expansion.** [Preprocessing](engine/Abstraction/LogicPreprocessing.ml)
+   the result. Preserve [raw argument restrictions](GIL_Syntax/Proc.ml).
+2. **Check predicate scope before substitution.** From each PRE and POST,
+   follow predicate calls transitively, even with unfolding off. Visit each
+   source declaration once per traversal to handle cycles. Check all
+   definitions, facts and guards before joining declarations, dropping
+   facts or expanding calls. Reject explicit abstract locations and any
+   `Expr.PVar` outside that declaration's own [parameters](GIL_Syntax/Pred.ml).
+   Check actual arguments in the enclosing scope. A procedure formal,
+   `ret` or an outer predicate parameter cannot implicitly bind a name
+   inside the callee. Otherwise [substitution](engine/general_semantics/subst.ml)
+   can turn an unbound name into a fresh logical witness. Report the
+   predicate and offending name as a preprocessing error in every referring
+   case, following the selection rules below.
+3. **Recheck after expansion.** [Preprocessing](engine/Abstraction/LogicPreprocessing.ml)
    must check instantiated names before reduction, respecting predicate binders.
    [Normalization](engine/Abstraction/Normaliser.ml) may constrain only declared
    inputs. Check the initial store domain and pin the input values across
    simplification. Repeat these checks in direct verifier calls.
-3. **Separate public and private matching.** [Verifier](engine/Abstraction/Verifier.ml)
+4. **Separate public and private matching.** [Verifier](engine/Abstraction/Verifier.ml)
    must build the public substitution from pinned inputs and the actual result.
    Resolve private sources separately from the exit store, even for a formal
    of the same name. Require presence, allowing `undefined`. Validate fresh
    targets in every original POST. Preserve private equalities for surviving
    alternatives even if simplification erases a witness. Zero alternatives
    still mean false. Keep these rules local to procedure contracts.
-4. **Reuse only public facts.** Apply the following rules to direct calls
+5. **Reuse only public facts.** Apply the following rules to direct calls
    and `Apply` in both modes and each member of a partial `par` call.
    Reject output bindings via `use_subst`.
 
@@ -141,6 +150,15 @@ proof order. Compare with `--total --closed-entry --proc=caller`.
   only caller `unproved` for `Undefined variable: x`, exit 1. Both reports
   must be complete. Declare `x` as a formal instead. Passing `1i` proves
   the result and passing `0i` fails.
+- **Unbound predicate name.** With `pred P(): (x == 1i);`, the baseline
+  proves POST `P()` after `x := 0i; ret := x`. Reject `x` during preprocessing
+  and exclude the summary, even if the procedure declares `x` or reaches
+  `P()` through `pred Q(x): P();`. Repeat in PRE and POST with a free
+  name in a fact or guard. With `pred P(): emp; facts: (x == 1i);`, reject
+  PRE `P()` before invoking the solver (the partial baseline exits 125
+  with `--no-unfold`). Change the original declaration to
+  `pred P(x): (x == 1i);` and use POST `P(ret)`. Returning `0i` must now
+  fail at the postcondition check and returning `1i` must pass.
 - **Abstract location.** A helper with PRE `emp` returns `1i` and promises
   `ret == _$l_x`. At the baseline both summary modes prove the caller's
   `types(ret : Obj)`. Closed entry refutes it. Require the same preprocessing
@@ -200,7 +218,8 @@ to total non-entry helpers with the formal prefix and proof-only surplus
 slots. Final-local options require a fresh total run.
 
 Recheck existing proofs and dependent callers before reuse, including
-parallel calls, calls with mismatched arity, explicit abstract locations
-and POSTs that omit `ret` or mention reassigned formals.
+parallel calls, calls with mismatched arity, explicit abstract locations,
+predicates with undeclared names and POSTs that omit `ret` or mention
+reassigned formals.
 To preserve an intended final-value claim, use an explicit observation.
 A bare formal would check the input.
