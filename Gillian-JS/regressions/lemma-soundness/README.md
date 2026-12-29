@@ -13,6 +13,11 @@ If the source supplies alternatives and unfolding rules them all out, a
 returning procedure must fail its final postcondition check. An unreachable
 return still vanishes in partial verification.
 
+`scope-post.gil` checks `verify_scope` with and without unfolding. When the
+last alternative disappears, the verifier still checks false at the return.
+When an alternative survives, the scope must still match its witness. The
+fixture covers both a matching scope and a different return value.
+
 `bound-post.gil` exercises predicate substitution. Binding `n` to `1i` turns
 the only definition of `IsZero` into `1i == 0i`, so unfolding removes the last
 conclusion. Binding `n` to `0i` keeps it. The core `Postconditions` test checks

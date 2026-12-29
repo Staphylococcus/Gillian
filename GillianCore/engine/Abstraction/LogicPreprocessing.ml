@@ -593,14 +593,15 @@ let unfold_spec
         (fun (post, _) -> Simplifications.admissible_assertion post)
         posts
     in
-    (* Only a nonempty source disjunction can lose its last alternative. *)
-    let posts =
+    (* The source scope has already passed validation. A synthetic false
+       post has no public witness for the scope equality to bind. *)
+    let ss_posts, ss_verifier_scope =
       match (sspec.ss_posts, posts) with
-      | _ :: _, [] -> [ ([ Asrt.Pure Expr.false_ ], spec.spec_location) ]
-      | _ -> posts
+      | _ :: _, [] -> ([ ([ Asrt.Pure Expr.false_ ], spec.spec_location) ], None)
+      | _ -> (posts, sspec.ss_verifier_scope)
     in
     List.map
-      (fun pre -> Spec.{ sspec with ss_pre = pre; ss_posts = posts })
+      (fun ss_pre -> Spec.{ sspec with ss_pre; ss_posts; ss_verifier_scope })
       pres
   in
   let spec_sspecs =

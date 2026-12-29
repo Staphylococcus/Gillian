@@ -73,9 +73,33 @@ lemma RightArgument()
         (List.map fst impossible.ss_posts)
   | _ -> Alcotest.fail "expected one procedure case"
 
+let impossible_scope_post unfold () =
+  let open Total_case_tests in
+  let prog =
+    program
+      {|
+spec answer()
+[[ emp ]] [[ (ret == {{ #act }}) * (0i == 1i) ]] verify_scope (scope; {{ #act }}) normal
+proc answer() { scope := {{ 0i }}; ret := scope; return };
+|}
+  in
+  let prog = Engine.LogicPreprocessing.preprocess prog unfold in
+  Prog_env.using_prog prog @@ fun () ->
+  let tests = V.Debug.get_tests_for_prog ~init_data:() prog in
+  Alcotest.(check (list string))
+    "keep the proof obligation" [ "answer" ] (List.map fst tests);
+  match (Prog.get_proc_exn prog "answer").proc_spec with
+  | Some { spec_sspecs = [ { ss_posts = []; ss_verifier_scope = None; _ } ]; _ }
+    -> ()
+  | _ -> Alcotest.fail "expected no surviving alternative or scope witness"
+
 let tests =
   [
     ("missing post with an infeasible precondition", `Quick, missing_post false);
     ("a valid sibling cannot hide a missing post", `Quick, missing_post true);
     ("postconditions after unfolding", `Quick, unfold_posts);
+    ("impossible scope post with unfolding", `Quick, impossible_scope_post true);
+    ( "impossible scope post without unfolding",
+      `Quick,
+      impossible_scope_post false );
   ]
