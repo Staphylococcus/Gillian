@@ -907,6 +907,16 @@ struct
           in
           Array.to_list args
 
+        (* A procedure can observe the original vector via [args]. Only its
+           executable store may adapt that vector to the formal parameters. *)
+        let partial_summary_args pid (spec : MP.spec) params v_args =
+          if Exec_mode.is_verification_exec !Config.current_exec_mode then (
+            if List.length v_args <> Spec.summary_arity spec.data then
+              raise (Gillian_result.Exc.Gillian_error (OperationError
+                (pid ^ " requires exact call arity for a procedure summary.")));
+            v_args)
+          else build_args v_args params
+
         let process_ret_cont
             new_j
             eval_state
@@ -963,11 +973,11 @@ struct
                   ]
                 eval_state
 
-        let symb_exec_proc x pid v_args j params args eval_state () =
+        let symb_exec_proc x pid v_args j params eval_state () =
           let { cs; state; i; loop_ids; b_counter; iframes; make_confcont; _ } =
             eval_state
           in
-          let new_store = Store.init (List.combine params args) in
+          let new_store = Store.init (List.combine params (build_args v_args params)) in
           let old_store = State.get_store state in
           (* Simplification in the callee cannot rewrite a suspended caller's
              store. Keep those symbolic identities live until it is restored. *)
@@ -1052,7 +1062,15 @@ struct
           let spec, params = get_spec_and_params prog pid state in
           let caller = Call_stack.get_cur_proc_id cs in
           let () = Call_graph.add_proc_call call_graph caller pid in
-          let args = build_args v_args params in
+          let check_total_arity () =
+            let expected =
+              match spec with
+              | Some s -> Spec.summary_arity s.data
+              | None -> List.length params
+            in
+            if List.length v_args <> expected then
+              Totality.unsupported (pid ^ " requires exact call arity for a total summary.")
+          in
           let inline = ref false in
           (if !Config.Verification.total
               && SS.mem pid !Config.Verification.closed_initializers then (
@@ -1077,6 +1095,9 @@ struct
           (match prog.totality with
           | None -> ()
           | Some ctx when pid = ctx.name ->
+              check_total_arity ();
+              (* The rank can refer only to formals, even for raw_args. *)
+              let args = build_args v_args params in
               let rank, entry =
                 Totality.call_rank ctx params (List.map Val.to_expr args)
               in
@@ -1144,24 +1165,15 @@ struct
                     ~predecessors:prog.prog.predecessors helper
                 in
                 Hashtbl.replace prog.prog.procs pid helper;
-                inline := true));
-
-          if
-            Option.is_some prog.totality
-            && (not !inline)
-            && List.length v_args <> (match spec with
-                 | Some s -> Spec.summary_arity s.data
-                 | None -> List.length params)
-          then
-            Totality.unsupported
-              (pid ^ " requires exact call arity for a total summary.");
+                inline := true)
+              else check_total_arity ());
 
           let is_internal_proc proc_name =
             (Prog.get_proc_exn prog.prog proc_name).proc_internal
           in
 
           let symb_exec_proc =
-            symb_exec_proc x pid v_args j params args eval_state
+            symb_exec_proc x pid v_args j params eval_state
           in
 
           let spec_exec_proc () =
@@ -1175,12 +1187,13 @@ struct
                       symb_exec_next := false;
                       symb_exec_proc ()
                   | false ->
-                      let args = match spec.data.spec_raw_args with
-                        | None -> args
-                        | Some _ ->
-                            if Option.is_none prog.totality then
-                              Totality.unsupported "raw argument summaries require total verification.";
-                            v_args in
+                      let args =
+                        match prog.totality, spec.data.spec_raw_args with
+                        | Some _, _ -> v_args (* Already checked, including raw slots. *)
+                        | None, Some _ ->
+                            Totality.unsupported "raw argument summaries require total verification."
+                        | None, None -> partial_summary_args pid spec params v_args
+                      in
                       (match prog.totality with
                       | Some ctx when ctx.name = pid ->
                           Total_cases.use_induction prog.current_check
@@ -1266,11 +1279,11 @@ struct
               (fun (var_name, pid, v_args, bindings) ->
                 let pid = get_pid_or_error pid state in
                 let spec, params = get_spec_and_params prog pid state in
-                let args = build_args v_args params in
                 match spec with
                 | Some spec ->
                     if Option.is_some spec.data.spec_raw_args then
                       Totality.unsupported "raw argument summaries are not supported in parallel calls.";
+                    let args = partial_summary_args pid spec params v_args in
                     (spec, var_name, pid, args, bindings)
                 | None ->
                     failwith

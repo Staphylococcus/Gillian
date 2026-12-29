@@ -245,6 +245,94 @@ proc helper(x) { ret := x; return };
     check(legal, 0, *flags, expected={HELPER: "proved"})
 
 
+def call_forms(name, args):
+    tail = ", " + args if args else ""
+    return [f'"{name}"({args})', f'apply({{{{ "{name}"{tail} }}}})']
+
+
+def arity(flags):
+    mismatch = "helper requires exact call arity"
+    for formal, args, adapted in [("", "1i", ""), ("x", "", "undefined")]:
+        helper = f"""spec helper({formal}) [[ emp ]] [[ (ret == {{{{ {formal} }}}}) ]] normal
+proc helper({formal}) {{ ret := args; return }};
+"""
+
+        def program(command, claim):
+            return helper + f"""spec caller() [[ emp ]] [[ (ret == {{{{ {claim} }}}}) ]] normal
+proc caller() {{ {command}; return }};
+"""
+
+        for wrong, exact in zip(call_forms("helper", args), call_forms("helper", adapted)):
+            call = f"ret := {wrong}"
+            for mode in [[], ["--total", ORDER]]:
+                check(program(call, adapted), 124, *flags, *mode, message=mismatch)
+                check(program(f"ret := {exact}", adapted), 0, *flags, *mode)
+            # A real body pads missing formals, but args sees the original vector.
+            for command, mode in [("symb_exec; " + call, []),
+                                  (call, ["--total", "--closed-entry", "--proc=caller"])]:
+                check(program(command, args), 0, *flags, *mode)
+                check(program(command, adapted), 1, *flags, *mode,
+                      message="Couldn't satisfy postcondition")
+
+        def parallel(second):
+            return program(f'par [ok := "helper"({adapted}); ret := "helper"({second})]',
+                           adapted)
+
+        check(parallel(args), 124, *flags, message=mismatch)
+        check(parallel(adapted), 0, *flags, message="All specs succeeded")
+        check(parallel(adapted), 124, *flags, "--total",
+              message="operation outside the totality fragment")
+
+
+def recursive_arity(flags):
+    source = """spec count(n)
+[[ (n == #n) * types(#n : Int) * (0i i<= #n) ]]
+[[ (ret == {{ n }}) ]] variant(n) normal
+proc count(n) {
+  goto [n i> 0i] step done;
+step: tmp := CALL;
+done: ret := args; return
+};"""
+    raw = source.replace("spec count(n)", 'spec count(n) raw_args("n", "extra")')
+    raw = raw.replace("ret == {{ n }}", "ret == {{ n, extra }}")
+    for program, missing, extra, suffix in [
+        (source, "", "n, true", ""),
+        (raw, "n", "n, true, true", ", true"),
+    ]:
+        # A wrong count takes precedence over a nondecreasing rank.
+        for args in [missing, extra]:
+            for call in call_forms("count", args):
+                check(program.replace("CALL", call), 124, *flags, "--total",
+                      message="count requires exact call arity")
+        for call in call_forms("count", "n i- 1i" + suffix):
+            check(program.replace("CALL", call), 0, *flags, "--total",
+                  message="All total procedure specs succeeded")
+        for call in call_forms("count", "n" + suffix):
+            check(program.replace("CALL", call), 1, *flags, "--total",
+                  message="variant is not a strictly smaller natural integer")
+
+
+def raw_arity(flags):
+    helper = """spec helper(x) raw_args("x", "extra")
+[[ (extra == #n) * types(#n : Int) ]] [[ (ret == {{ x, #n }}) ]] normal
+proc helper(x) { ret := args; return };
+"""
+    caller = """spec caller() [[ emp ]] [[ (ret == {{ undefined, 1i }}) ]] normal
+proc caller() { ret := CALL; return };
+"""
+    for args in ["undefined", "undefined, 1i, true", "undefined, 1i"]:
+        exact = args == "undefined, 1i"
+        for call in call_forms("helper", args):
+            check(helper + caller.replace("CALL", call), 0 if exact else 124,
+                  *flags, "--total", ORDER, message="All total procedure specs succeeded"
+                  if exact else "helper requires exact call arity")
+    reason = "raw argument interfaces require total verification of a non-entry helper"
+    check(helper, 124, *flags, message=reason)
+    check(helper.replace("helper", "main"), 124, *flags, "--total", message=reason)
+    check(helper, 124, *flags, "--total", "--closed-initializer=helper",
+          message="closed entry/initializer cannot declare raw argument inputs")
+
+
 def partial_inputs():
     # Keep predicate locals fresh even if the source uses allocator spellings.
     collision = """pure pred P(x : Int) : types(#z : Int) * (#z == 0i);
@@ -334,6 +422,9 @@ if __name__ == "__main__":
     partial_inputs()
     partial_equalities()
     for flags in [[], ["--no-unfold"]]:
+        arity(flags)
+        recursive_arity(flags)
+        raw_arity(flags)
         lemma_scope(flags)
         interfaces(flags)
         scopes(flags)

@@ -177,6 +177,12 @@ uses. On mismatch, execute the body with the original vector if the mode's
 existing rules permit it. Otherwise report unsupported. Never widen a
 summary's domain by adapting the argument list.
 
+For recursive calls, check the full vector before evaluating the variant.
+Only executable formals participate in the rank. A missing argument must
+report an arity mismatch even if padding it would also fail the rank check.
+The [arity controls](../Gillian-JS/regressions/total-report/procedure_inputs.py)
+exercise direct calls and `Apply` through summaries and real bodies.
+
 Partial `par` uses summaries only. In `par_f`, check every member's original
 argument count, summary eligibility and bindings before `build_args` or
 `run_par_spec`. If any member lacks a usable summary or has mismatched
