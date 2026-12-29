@@ -187,23 +187,26 @@ let verdict slot =
    rejection of an entirely empty proof, independently of case verdicts. *)
 let coverage (t : t) kind name =
   let original = (Hashtbl.find t.targets (kind, name)).original in
-  let rec check i feasible =
-    if i = Array.length original then
-      if feasible then Ok ()
-      else
-        Gillian_result.operation_error
-          (name
-         ^ " precondition could not be normalized; proof coverage is \
-            incomplete. No feasible cases.")
-    else
-      match verdict original.(i) with
-      | Proved -> check (i + 1) true
-      | Vacuously_proved _ -> check (i + 1) feasible
-      | Unknown why -> Gillian_result.operation_error (name ^ ": " ^ why)
-      | Unproved f ->
-          Error (Gillian_result.Error.AnalysisFailures [ f.diagnostic ])
+  (* Apply the same error precedence within a group as between groups.
+     Prepend each diagnostic to keep source order without copying the tail. *)
+  let check slot (feasible, result) =
+    match verdict slot with
+    | Proved -> (true, result)
+    | Vacuously_proved _ -> (feasible, result)
+    | Unknown why ->
+        let error = Gillian_result.operation_error (name ^ ": " ^ why) in
+        (feasible, Gillian_result.merge error result)
+    | Unproved f ->
+        let error = Error (Gillian_result.Error.AnalysisFailures [ f.diagnostic ]) in
+        (feasible, Gillian_result.merge error result)
   in
-  check 0 false
+  match Array.fold_right check original (false, Ok ()) with
+  | false, Ok () ->
+      Gillian_result.operation_error
+        (name
+       ^ " precondition could not be normalized; proof coverage is \
+          incomplete. No feasible cases.")
+  | _, result -> result
 
 let use_induction check =
   Option.iter (fun check -> check.uses_induction <- true) check

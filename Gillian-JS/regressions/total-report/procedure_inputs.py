@@ -153,6 +153,24 @@ proc caller() { ret := "helper"(1i); return };
     check(raw, 0, *flags, ORDER, expected={HELPER: "proved", CALLER: "proved"})
 
 
+def mixed_case_status(flags):
+    invalid = "[[ (x == 1i) ]] [[ emp ]] normal"
+    trusted = "trusted [[ emp ]] [[ emp ]] normal"
+    for index, cases in enumerate([(invalid, trusted), (trusted, invalid)]):
+        source = f"""spec helper()
+{cases[0]};
+{cases[1]}
+proc helper() {{ ret := 0i; return }};
+"""
+        bad = ("procedure", "helper", index)
+        skipped = ("procedure", "helper", 1 - index)
+        # A skipped case takes precedence over an analysis failure in either order.
+        check(source, 124, *flags, "--total", message="Skipped verification")
+        rows = check(source, 124, *flags, expected={bad: "unproved", skipped: "unknown"})
+        rejected(rows[bad], f"helper case {index} PRE: undeclared input x")
+        assert rows[skipped]["reason"] == "Skipped verification"
+
+
 def bispec_body(flags):
     # A bispec may suspend bi-abduction. It cannot discharge a verification path.
     helper = """bispec helper(): [[ emp ]]
@@ -282,6 +300,7 @@ for flags in [[], ["--no-unfold"]]:
     for apply, arg in product([False, True], ["", "1i", "0i"]):
         calls(flags, apply, arg)
     interfaces(flags)
+    mixed_case_status(flags)
     bispec_body(flags)
     unselected_metadata(flags)
     lemma_scope(flags)
