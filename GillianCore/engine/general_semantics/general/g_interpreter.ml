@@ -45,12 +45,19 @@ struct
   type state_vt = State.vt [@@deriving yojson, show]
   type heap_t = State.heap_t
 
-  type invariant_frame = { frame : State.t; rank : (Type.t * Expr.t) option }
+  type invariant_frame =
+    | Abstract of { frame : State.t; rank : (Type.t * Expr.t) option }
+    | Exact of int
   [@@deriving yojson]
 
   type invariant_frames = (string * invariant_frame) list [@@deriving yojson]
 
-  let frame_states frames = List.map (fun (id, f) -> (id, f.frame)) frames
+  let frame_states frames =
+    List.filter_map
+      (function
+        | id, Abstract { frame; _ } -> Some (id, frame)
+        | _, Exact _ -> None)
+      frames
 
   type err_t = (Val.t, state_err_t) Exec_err.t [@@deriving show, yojson]
   type branch_path = branch_case list [@@deriving yojson]
@@ -439,15 +446,59 @@ struct
     | _, _ :: _ -> FrameOn (List.rev exited)
     | _ -> Malformed
 
-  let rec pop_frames ids frames =
-    match (ids, frames) with
-    | [], _ -> frames
-    | id :: ids, (actual, _) :: frames when String.equal id actual ->
-        pop_frames ids frames
-    | _ ->
+  (* Validate the stack before restoring anything. Exact iterations keep
+     the entire state live, so only inductive frames own a separate heap. *)
+  let exit_loops operation state frames ids =
+    if
+      ids = [] || not (Exec_mode.is_verification_exec !Config.current_exec_mode)
+    then (frames, [ state ])
+    else
+      let count = List.length ids in
+      let exited, remaining =
+        (List.take count frames, List.drop count frames)
+      in
+      if List.map fst exited <> ids then
         raise
           (Gillian_result.Exc.Gillian_error
-             (OperationError "Loop frame stack does not match exited loops"))
+             (OperationError "Loop frame stack does not match exited loops"));
+      let saved = frame_states exited in
+      let states =
+        match saved with
+        | [] -> [ state ]
+        | _ ->
+            State.frame_on state saved (List.map fst saved)
+            |> check_loop_results operation state
+      in
+      (remaining, states)
+
+  (* A standalone variant checks every back edge without generalising
+     locals or cutting the path. The first header visit can follow PHIs
+     that already carry this loop's ID but have not yet pushed a frame. *)
+  let exact_iteration pid loop_ids frames literal =
+    let value =
+      match literal with
+      | Some (Literal.Int n) when Z.sign n < 0 ->
+          raise
+            (Gillian_result.Exc.analysis_failure
+               (pid ^ " loop variant is negative."))
+      | Some (Int n) when Z.leq n (Z.of_int !Config.max_branching) -> Z.to_int n
+      | Some (Int _) ->
+          Totality.unsupported
+            (pid ^ " loop variant exceeds the exact iteration budget.")
+      | _ ->
+          Totality.unsupported
+            (pid ^ " exact loop variant requires a concrete integer.")
+    in
+    match (loop_ids, frames) with
+    | id :: parents, _ when List.length frames = List.length parents ->
+        (id, Exact value) :: frames
+    | id :: _, (current, Exact previous) :: rest when current = id ->
+        if value >= previous then
+          raise
+            (Gillian_result.Exc.analysis_failure
+               (pid ^ " loop variant did not strictly decrease."));
+        (id, Exact value) :: rest
+    | _ -> Totality.unsupported (pid ^ " missing exact loop frame.")
 
   (* ******************* *
    * Auxiliary Functions *
@@ -1440,8 +1491,8 @@ struct
             let saved =
               List.fold_left
                 (fun acc (_, frame) ->
-                  SS.union acc (State.get_lvars frame.frame))
-                saved iframes
+                  SS.union acc (State.get_lvars frame))
+                saved (frame_states iframes)
             in
             let established =
               match (proof_cmd, loop_ids) with
@@ -1470,6 +1521,21 @@ struct
                 ~prev_idx:i ~loop_ids ~next_idx:(i + 1) ~branch_count:b_counter
                 ();
             ]
+        | SL (LoopVariant rank) ->
+            let iframes =
+              match prog.totality with
+              | None -> iframes
+              | Some _ ->
+                  exact_iteration
+                    (Call_stack.get_cur_proc_id cs)
+                    loop_ids iframes
+                    (Val.to_literal (eval_state.eval_expr rank))
+            in
+            [
+              make_confcont ~state ~callstack:cs ~invariant_frames:iframes
+                ~prev_idx:i ~loop_ids ~next_idx:(i + 1) ~branch_count:b_counter
+                ();
+            ]
         | SL (Invariant _) when loop_ids = [] ->
             raise
               (Gillian_result.Exc.Gillian_error
@@ -1487,10 +1553,11 @@ struct
               match
                 ( prog.totality,
                   variant,
-                  (List.assoc (List.hd loop_ids) iframes).rank )
+                  List.assoc (List.hd loop_ids) iframes )
               with
               | None, _, _ -> None
-              | Some _, Some variant, Some entry -> Some (variant, Some entry)
+              | Some _, Some variant, Abstract { rank = Some entry; _ } ->
+                  Some (variant, Some entry)
               | _ -> Totality.unsupported "loop has no captured entry measure."
             in
             let _ =
@@ -1519,7 +1586,9 @@ struct
             in
             List.map
               (fun (frame, state, rank) ->
-                let iframes = (List.hd loop_ids, { frame; rank }) :: iframes in
+                let iframes =
+                  (List.hd loop_ids, Abstract { frame; rank }) :: iframes
+                in
                 cutpoint ~frames:iframes "established";
                 make_confcont ~state ~callstack:cs ~invariant_frames:iframes
                   ~prev_idx:i ~loop_ids ~next_idx:(i + 1)
@@ -1813,20 +1882,14 @@ struct
                 loop_ids_to_frame_on_at_the_end loop_ids start_loop_ids
               in
               let open Syntaxes.List in
-              let+ state =
-                if Exec_mode.is_verification_exec !Config.current_exec_mode then
-                  State.frame_on state (frame_states iframes) to_frame_on
-                  |> check_loop_results "frame restoration on return" state
-                else [ state ]
+              let iframes, states =
+                exit_loops "frame restoration on return" state iframes
+                  to_frame_on
               in
+              let+ state = states in
               let state' = State.set_store state old_store in
               let state'' = update_store state' x v_ret in
               let state'' = State.pop_call_pins state'' in
-              let iframes =
-                if Exec_mode.is_verification_exec !Config.current_exec_mode then
-                  pop_frames to_frame_on iframes
-                else iframes
-              in
               make_confcont ~state:state'' ~callstack:cs'
                 ~invariant_frames:iframes ~prev_idx:prev'
                 ~loop_ids:start_loop_ids ~next_idx:j ~branch_count:b_counter ()
@@ -1883,20 +1946,13 @@ struct
               loop_ids_to_frame_on_at_the_end loop_ids start_loop_ids
             in
             let ( let+ ) x f = List.map f x in
-            let+ state =
-              if Exec_mode.is_verification_exec !Config.current_exec_mode then
-                State.frame_on state (frame_states iframes) to_frame_on
-                |> check_loop_results "frame restoration on throw" state
-              else [ state ]
+            let iframes, states =
+              exit_loops "frame restoration on throw" state iframes to_frame_on
             in
+            let+ state = states in
             let state' = State.set_store state old_store in
             let state'' = update_store state' x v_ret in
             let state'' = State.pop_call_pins state'' in
-            let iframes =
-              if Exec_mode.is_verification_exec !Config.current_exec_mode then
-                pop_frames to_frame_on iframes
-              else iframes
-            in
             make_confcont ~state:state'' ~callstack:cs'
               ~invariant_frames:iframes ~prev_idx:prev' ~loop_ids:start_loop_ids
               ~next_idx:j ~branch_count:b_counter ()
@@ -2030,9 +2086,8 @@ struct
       | FrameOn ids ->
           L.verbose (fun fmt ->
               fmt "INFO: Going to frame on %a" pp_str_list ids);
-          let states =
-            State.frame_on state (frame_states iframes) ids
-            |> check_loop_results "frame restoration on exit" state
+          let iframes, states =
+            exit_loops "frame restoration on exit" state iframes ids
           in
           let n = List.length states in
           if n > 1 then
@@ -2041,7 +2096,6 @@ struct
                   "WARNING: FRAMING ON AFTER EXITING LOOP BRANCHED INTO %i \
                    STATES"
                   n);
-          let iframes = pop_frames ids iframes in
           let previous =
             List.filteri (fun i _ -> i >= List.length ids) prev_loop_ids
           in

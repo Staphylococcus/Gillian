@@ -678,6 +678,8 @@ cmd_target:
       | _  -> LabCmd.LPhiAssignment phi_args }
   | RETURN { LabCmd.LReturnNormal }
   | THROW  { LabCmd.LReturnError  }
+  | rank = jsil_lemma_variant_target
+    { LabCmd.LLogic (SL (LoopVariant rank)) }
   | lcmd = logic_cmd_target
     { LabCmd.LLogic lcmd }
 

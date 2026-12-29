@@ -827,6 +827,7 @@ gcmd_target:
   | RETURN { Cmd.ReturnNormal }
   | THROW  { Cmd.ReturnError  }
 (* Logic command *)
+  | rank = variant_target { Cmd.Logic (SL (LoopVariant rank)) }
   | lcmd = g_logic_cmd_target
     { Cmd.Logic lcmd }
 (* fail *)

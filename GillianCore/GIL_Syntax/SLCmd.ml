@@ -17,6 +17,7 @@ type t = TypeDef__.slcmd =
   | GUnfold of string  (** Global Unfold *)
   | ApplyLem of string * Expr.t list * string list  (** Apply lemma *)
   | SepAssert of Asrt.t * string list  (** Assert *)
+  | LoopVariant of Expr.t  (** Check each iteration without abstraction *)
   | Invariant of Asrt.t * string list * Expr.t option  (** Invariant *)
   | Consume of
       Asrt.t
@@ -39,6 +40,7 @@ let map (f_a : Asrt.t -> Asrt.t) (f_e : Expr.t -> Expr.t) : t -> t = function
       Invariant (f_a a, existentials, Option.map f_e rank)
   | Consume (a, binders) -> Consume (f_a a, binders)
   | Produce a -> Produce (f_a a)
+  | LoopVariant e -> LoopVariant (f_e e)
   | SymbExec -> SymbExec
   | Package { lhs = lname, largs; rhs = rname, rargs } ->
       Package
@@ -54,6 +56,7 @@ let pvars (slcmd : t) : SS.t =
   | Package { lhs = _, les1; rhs = _, les2 } ->
       SS.union (pvars_es les1) (pvars_es les2)
   | SepAssert (a, _) | Consume (a, _) | Produce a -> Asrt.pvars a
+  | LoopVariant e -> Expr.pvars e
   | Invariant (a, _, rank) ->
       SS.union (Asrt.pvars a) (Option.fold ~none:SS.empty ~some:Expr.pvars rank)
   | SymbExec -> SS.empty
@@ -78,6 +81,7 @@ let lvars (slcmd : t) : SS.t =
   | SepAssert (a, binders) | Consume (a, binders) ->
       SS.union (Asrt.lvars a) (SS.of_list binders)
   | Produce a -> Asrt.lvars a
+  | LoopVariant e -> Expr.lvars e
   | Invariant (a, _, rank) ->
       SS.union (Asrt.lvars a) (Option.fold ~none:SS.empty ~some:Expr.lvars rank)
   | SymbExec -> SS.empty
@@ -100,6 +104,7 @@ let locs (slcmd : t) : SS.t =
   | ApplyLem (_, es, _) -> locs_es es
   | GUnfold _ -> SS.empty
   | SepAssert (a, _) | Consume (a, _) | Produce a -> Asrt.locs a
+  | LoopVariant e -> Expr.locs e
   | Invariant (a, _, rank) ->
       SS.union (Asrt.locs a) (Option.fold ~none:SS.empty ~some:Expr.locs rank)
   | SymbExec -> SS.empty
@@ -159,4 +164,5 @@ let pp fmt lcmd =
       in
       Fmt.pf fmt "invariant %a %a" (Fmt.parens Asrt.pp) a pp_exs existentials;
       Option.iter (fun e -> Fmt.pf fmt " variant(%a)" Expr.pp e) rank
+  | LoopVariant e -> Fmt.pf fmt "variant(%a)" Expr.pp e
   | SymbExec -> Fmt.pf fmt "symb_exec"

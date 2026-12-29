@@ -589,6 +589,7 @@ module SLCmd : sig
     | GUnfold of string  (** Global Unfold *)
     | ApplyLem of string * Expr.t list * string list  (** Apply lemma *)
     | SepAssert of Asrt.t * string list  (** Assert *)
+    | LoopVariant of Expr.t  (** Check each iteration without abstraction *)
     | Invariant of Asrt.t * string list * Expr.t option  (** Invariant *)
     | Consume of Asrt.t * string list
     | Produce of Asrt.t
@@ -1449,6 +1450,7 @@ module Visitors : sig
          ; visit_Invariant :
              'c -> SLCmd.t -> Asrt.t -> string list -> Expr.t option -> SLCmd.t
          ; visit_Consume : 'c -> SLCmd.t -> Asrt.t -> string list -> SLCmd.t
+         ; visit_LoopVariant : 'c -> SLCmd.t -> Expr.t -> SLCmd.t
          ; visit_Produce : 'c -> SLCmd.t -> Asrt.t -> SLCmd.t
          ; visit_LAction :
              'c -> 'f Cmd.t -> string -> string -> Expr.t list -> 'f Cmd.t
@@ -1735,6 +1737,7 @@ module Visitors : sig
       'c -> SLCmd.t -> Asrt.t -> string list -> Expr.t option -> SLCmd.t
 
     method visit_Consume : 'c -> SLCmd.t -> Asrt.t -> string list -> SLCmd.t
+    method visit_LoopVariant : 'c -> SLCmd.t -> Expr.t -> SLCmd.t
     method visit_Produce : 'c -> SLCmd.t -> Asrt.t -> SLCmd.t
 
     method visit_LAction :
@@ -2010,6 +2013,7 @@ module Visitors : sig
          ; visit_If : 'c -> Expr.t -> LCmd.t list -> LCmd.t list -> 'f
          ; visit_Invariant : 'c -> Asrt.t -> string list -> Expr.t option -> 'f
          ; visit_Consume : 'c -> Asrt.t -> string list -> 'f
+         ; visit_LoopVariant : 'c -> Expr.t -> 'f
          ; visit_Produce : 'c -> Asrt.t -> 'f
          ; visit_LAction : 'c -> string -> string -> Expr.t list -> 'f
          ; visit_LList : 'c -> Literal.t list -> 'f
@@ -2257,6 +2261,7 @@ module Visitors : sig
     method visit_IsInt : 'c -> 'f
     method visit_Invariant : 'c -> Asrt.t -> string list -> Expr.t option -> 'f
     method visit_Consume : 'c -> Asrt.t -> string list -> 'f
+    method visit_LoopVariant : 'c -> Expr.t -> 'f
     method visit_Produce : 'c -> Asrt.t -> 'f
     method visit_LAction : 'c -> string -> string -> Expr.t list -> 'f
     method visit_LList : 'c -> Literal.t list -> 'f
@@ -2514,6 +2519,7 @@ module Visitors : sig
          ; visit_Invariant :
              'c -> Asrt.t -> string list -> Expr.t option -> unit
          ; visit_Consume : 'c -> Asrt.t -> string list -> unit
+         ; visit_LoopVariant : 'c -> Expr.t -> unit
          ; visit_Produce : 'c -> Asrt.t -> unit
          ; visit_LAction : 'c -> string -> string -> Expr.t list -> unit
          ; visit_LList : 'c -> Literal.t list -> unit
@@ -2764,6 +2770,7 @@ module Visitors : sig
       'c -> Asrt.t -> string list -> Expr.t option -> unit
 
     method visit_Consume : 'c -> Asrt.t -> string list -> unit
+    method visit_LoopVariant : 'c -> Expr.t -> unit
     method visit_Produce : 'c -> Asrt.t -> unit
     method visit_LAction : 'c -> string -> string -> Expr.t list -> unit
     method visit_LList : 'c -> Literal.t list -> unit

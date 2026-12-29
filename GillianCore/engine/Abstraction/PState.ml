@@ -1521,6 +1521,7 @@ module Make (State : SState.S) :
           if lname = "S05CopyAppendCell" && Owned_prefix_lifecycle.active () then List.iter (fun state ->
             lifecycle "apply-return" state (fun () -> `Null)) astates;
           Res_list.just_oks astates
+      | LoopVariant _ -> failwith "Loop variant outside a loop header"
       | Invariant _ ->
           raise
             (Failure "Invariant must be treated by the match_invariant function")
