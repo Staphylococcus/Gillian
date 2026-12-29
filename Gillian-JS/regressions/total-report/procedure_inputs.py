@@ -287,6 +287,27 @@ proc answer(y) { ret := 0i; return };"""
         check(fixed.replace("ret := 0i", "ret := y"), 0, *flags)
 
 
+def partial_equalities():
+    # Reduction must keep constraints on inputs, even with internal spellings.
+    constrained = """spec answer(y)
+[[ (y v== #lvar_0) * (#lvar_0 == 1i) ]] [[ (ret v== #lvar_0) ]] normal
+proc answer(y) { ret := y; return };"""
+    independent = """pure pred Ignore(x;w) : emp;
+spec answer(y) [[ Ignore(y;#lvar_y) ]] [[ (#lvar_y == 1i) ]] normal
+proc answer(y) { ret := y; return };"""
+    boolean = """pure pred Ignore(x;w) : emp;
+spec answer(y) [[ Ignore(y;#b) ]] [[ (#b == true) * (#b == (ret == 0i)) ]] normal
+proc answer(y) { ret := 0i; return };"""
+    for flags in [[], ["--no-unfold"]]:
+        for witness in ["#lvar_0", "#w"]:
+            source = constrained.replace("#lvar_0", witness)
+            check(source, 0, *flags)
+            check(source.replace("ret := y", "ret := 0i"), 1, *flags,
+                  message="Couldn't satisfy postcondition")
+        for source in [independent, boolean]:
+            check(source, 1, *flags, message="Couldn't satisfy postcondition")
+
+
 def lemma_scope(flags):
     # Only the second expansion mentions x. Dropping it proves a false lemma.
     lemma = """pure pred P(a,b): (a == 0i), (a == 1i) * (b == 1i);
@@ -307,6 +328,7 @@ lemma Test(n) [[ P(#n,x) ]] [[ (#n == 0i) ]] [* *]"""
 
 if __name__ == "__main__":
     partial_inputs()
+    partial_equalities()
     for flags in [[], ["--no-unfold"]]:
         lemma_scope(flags)
         interfaces(flags)

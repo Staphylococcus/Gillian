@@ -312,7 +312,7 @@ struct
         List.filter_map
           (fun (p, loc) ->
             let substituted = SSubst.substitute_asrt subst ~partial:true p in
-            let reduced = Reduction.reduce_assertion substituted in
+            let reduced = Reduction.reduce_assertion ~inputs substituted in
             if Simplifications.admissible_assertion reduced then
               Some (reduced, loc)
             else None)

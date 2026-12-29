@@ -600,6 +600,10 @@ let unfold_spec
     else None
   in
   let aux (sspec : Spec.st) : Spec.st list =
+    let remember_inputs =
+      Option.is_none cases && Exec_mode.is_verification_exec !Config.current_exec_mode
+    in
+    let inputs = if remember_inputs then procedure_inputs sspec else SS.empty in
     let pres : Asrt.t located list =
       concat_map_fst (auto_unfold ?check_instantiation preds rec_info) sspec.ss_pre
     in
@@ -617,7 +621,7 @@ let unfold_spec
         (concat_map_fst @@ auto_unfold preds rec_info)
         sspec.ss_posts
     in
-    let posts = List.map (map_fst Reduction.reduce_assertion) posts in
+    let posts = List.map (map_fst (Reduction.reduce_assertion ~inputs)) posts in
     L.verbose (fun fmt -> fmt "Post admissibility: %s" spec.spec_name);
     L.tmi (fun fmt ->
         fmt "@[<hov 2>Testing admissibility for assertions:@.%a@]"
@@ -639,9 +643,8 @@ let unfold_spec
         (fun ss_pre -> Spec.{ sspec with ss_pre; ss_posts; ss_verifier_scope })
         pres
     in
-    if Option.is_none cases && Exec_mode.is_verification_exec !Config.current_exec_mode then (
-      let inputs = procedure_inputs sspec in
-      List.iter (fun s -> Expanded_inputs.replace expanded_inputs s inputs) outputs);
+    if remember_inputs then
+      List.iter (fun s -> Expanded_inputs.replace expanded_inputs s inputs) outputs;
     outputs
   in
   let spec_sspecs =
