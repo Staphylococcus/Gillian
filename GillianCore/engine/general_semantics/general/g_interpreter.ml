@@ -1204,8 +1204,10 @@ struct
                   | _ -> ());
                   exec_with_spec spec x j args pid subst symb_exec_proc eval_state
               | None ->
-                  (* Fmt.pr "Calling %s WITHOUT SPEC\n" pid; *)
-                  if Hashtbl.mem eval_state.prog.prog.bi_specs pid then
+                  (* Only bi-abduction can resume a suspended call after
+                     inferring a summary. Verification must execute the body. *)
+                  if Exec_mode.is_biabduction_exec !Config.current_exec_mode
+                     && Hashtbl.mem prog.prog.bi_specs pid then
                     [ eval_state_to_susp ~spec_id:pid eval_state ]
                   else symb_exec_proc ()
           in

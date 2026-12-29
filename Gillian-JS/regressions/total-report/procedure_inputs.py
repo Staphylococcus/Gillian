@@ -153,6 +153,37 @@ proc caller() { ret := "helper"(1i); return };
     check(raw, 0, *flags, ORDER, expected={HELPER: "proved", CALLER: "proved"})
 
 
+def bispec_body(flags):
+    # A bispec may suspend bi-abduction. It cannot discharge a verification path.
+    helper = """bispec helper(): [[ emp ]]
+spec helper() [[ (x == 0i) ]] [[ (ret == 0i) ]] normal
+proc helper() { ret := 0i; return };
+"""
+    for call, directive in product(['"helper"()', 'apply({{ "helper" }})'],
+                                   ["", "symb_exec; "]):
+        source = helper + f"""spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() {{ {directive}ret := {call}; return }};
+"""
+        check(source, 1, *flags, "--proc=caller", message="Couldn't satisfy postcondition")
+        check(source.replace("ret == 1i", "ret == 0i"), 0, *flags, "--proc=caller",
+              message="All specs succeeded")
+
+
+def unselected_metadata(flags):
+    # Discarding an unusable summary must preserve structural diagnostics.
+    for post, reason in [
+        ("[[ ]]", "Specification without post-condition for function helper"),
+        ("[[ (ret == 1i) ]] verify_scope(tmp; {{ #w }})", "orphan target witness"),
+    ]:
+        source = f"""spec helper() [[ (x == 1i) ]] {post} normal
+proc helper() {{ ret := 1i; return }};
+spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() {{ ret := 1i; return }};
+"""
+        for mode in [[], ["--total"]]:
+            check(source, 1, *flags, *mode, "--proc=caller", message=reason)
+
+
 def lemma_scope(flags):
     # Only the second expansion mentions x. Dropping it proves a false lemma.
     lemma = """pure pred P(a,b): (a == 0i), (a == 1i) * (b == 1i);
@@ -251,6 +282,8 @@ for flags in [[], ["--no-unfold"]]:
     for apply, arg in product([False, True], ["", "1i", "0i"]):
         calls(flags, apply, arg)
     interfaces(flags)
+    bispec_body(flags)
+    unselected_metadata(flags)
     lemma_scope(flags)
     for call in ['ret := "helper"()', 'ret := apply({{ "helper" }})', 'par [ret := "helper"()]']:
         unavailable_calls(flags, call)

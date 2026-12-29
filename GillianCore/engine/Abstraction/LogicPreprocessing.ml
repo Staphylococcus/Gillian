@@ -984,38 +984,45 @@ let validate_source_posts (spec : Spec.t) =
          ~in_target:spec.spec_name ?loc:spec.spec_location
          ("Specification without post-condition for function " ^ spec.spec_name))
 
+(* Inspect the linked declarations before input validation removes unavailable
+   summaries or unfolding discards infeasible cases. *)
+let validate_source_contracts (prog : ('a, int) Prog.t) =
+  let reject (spec : Spec.t) msg =
+    raise (Gillian_result.Exc.analysis_failure ~is_preprocessing:true
+      ~in_target:spec.spec_name ?loc:spec.spec_location msg)
+  in
+  let check_body spec =
+    validate_source_posts spec;
+    List.iter (fun (s : Spec.st) ->
+      (try Spec.validate_verifier_scope ~exact_target:true s
+       with Invalid_argument msg -> reject spec msg);
+      if Option.is_some s.ss_verifier_scope &&
+         (not spec.Spec.spec_to_verify || spec.spec_name = !Config.entry_point)
+      then reject spec "Verifier scope metadata requires a verified non-main body")
+      spec.Spec.spec_sspecs
+  in
+  Hashtbl.iter (fun _ (p : ('a, int) Proc.t) ->
+    Option.iter check_body p.proc_spec) prog.procs;
+  Hashtbl.iter (fun _ (s : Spec.t) ->
+    validate_source_posts s;
+    if List.exists (fun (c : Spec.st) -> Option.is_some c.ss_verifier_scope)
+         s.spec_sspecs then
+      reject s "Verifier scope metadata is not allowed on only-spec declarations")
+    prog.only_specs
+
 let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
   Total_cases.with_input_names cases @@ fun () ->
   Preparation_provenance.with_preprocess prog @@ fun () ->
+  validate_source_contracts prog;
   let prog =
     if Exec_mode.is_biabduction_exec !Config.current_exec_mode then prog
     else Procedure_inputs.validate ?cases prog in
-  (* Unfolding can discard an entire case when its precondition is infeasible. *)
-  List.iter validate_source_posts
-    (Prog.get_specs ~prefer_procedure_specs:!Config.Verification.total prog);
   L.Phase.with_normal ~title:"Logic preprocessing" @@ fun () ->
   Prog_env.using_prog prog @@ fun () ->
   let procs = prog.procs in
   let preds = prog.preds in
   let lemmas = prog.lemmas in
   let onlyspecs = prog.only_specs in
-  (* Reject metadata on declarations without a checked procedure body. The
-     public posts alone remain the caller semantics, including after unfolding. *)
-  let check_scope spec =
-    List.iter (fun (s : Spec.st) ->
-      Spec.validate_verifier_scope ~exact_target:true s;
-      if Option.is_some s.ss_verifier_scope &&
-         (not spec.Spec.spec_to_verify || spec.spec_name = !Config.entry_point)
-      then invalid_arg "Verifier scope metadata requires a verified non-main body")
-      spec.Spec.spec_sspecs
-  in
-  Hashtbl.iter (fun _ (p : ('a, int) Proc.t) ->
-    Option.iter check_scope p.proc_spec) procs;
-  Hashtbl.iter (fun _ (s : Spec.t) ->
-    if List.exists (fun (c : Spec.st) -> Option.is_some c.ss_verifier_scope)
-         s.spec_sspecs then
-      invalid_arg "Verifier scope metadata is not allowed on only-spec declarations")
-    onlyspecs;
   InadmissibleOrigin.prepare preds;
 
   (* User facts and purity annotations are proof hints, not axioms for total
