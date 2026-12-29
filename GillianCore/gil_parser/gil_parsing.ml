@@ -258,6 +258,14 @@ module Make (Annot : Annot.S) = struct
       (other_imports :
         (string * (string -> (annot, string) Prog.t Gillian_result.t)) list) :
       unit Gillian_result.t =
+    (* Validate each verification unit before import precedence can hide
+       duplicate declarations within that unit. *)
+    let check_axioms prog =
+      Gillian_result.try_ (fun () ->
+          if Exec_mode.is_verification_exec !Config.current_exec_mode then
+            Prog.validate_axioms prog;
+          Ok ())
+    in
     let rec resolve imports added_imports =
       match imports with
       | [] -> Ok ()
@@ -266,11 +274,13 @@ module Make (Annot : Annot.S) = struct
             let* imported_prog =
               fetch_imported_prog file ?rel:prog_path other_imports
             in
+            let* () = check_axioms imported_prog in
             let () = extend_program program imported_prog should_verify in
             let new_added_imports = SS.add file added_imports in
             resolve (rest @ imported_prog.imports) new_added_imports
           else resolve rest added_imports
     in
+    let* () = check_axioms program in
     resolve program.imports SS.empty
 
   let eprog_to_prog ?prog_path ~other_imports ext_program =

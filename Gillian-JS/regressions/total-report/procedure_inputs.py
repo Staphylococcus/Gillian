@@ -196,6 +196,33 @@ proc caller() { ret := CALL; return };
     check(missing, 124, *flags, "--total", message="helper has no body")
 
 
+def duplicate_axioms(flags):
+    one = "axiomatic spec helper() [[ emp ]] [[ emp ]] normal\n"
+    two = one.rstrip() + "; [[ (x == 1i) ]] [[ emp ]] normal\n"
+    body = "proc helper() { ret := 1i; return };\n"
+    reason = "Duplicate axiomatic specification for helper"
+    for declarations in [two + one, one + two, one + one]:
+        check(declarations + body, 2, *flags, "--total", "--proof-report", "report.json",
+              message=reason)
+        check(declarations + body, 2, *flags, message=reason)
+    check('import "helper.gil";\n' + body, 2, *flags, "--total",
+          imports=two + one, message=reason)
+
+
+def forced_axiom(flags):
+    source = """axiomatic spec helper() [[ emp ]] [[ (ret == 1i) ]] normal
+spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { COMMAND; return };
+"""
+    for exact, extra in [('ret := "helper"()', 'ret := "helper"(1i)'),
+                         ('ret := apply({{ "helper" }})', 'ret := apply({{ "helper", 1i }})')]:
+        for call in [extra, exact]:
+            check(source.replace("COMMAND", "symb_exec; " + call), 124, *flags,
+                  message="helper has no executable body")
+        check(source.replace("COMMAND", exact), 0, *flags, message="All specs succeeded")
+        check(source.replace("COMMAND", extra), 124, *flags, message="requires exact call arity")
+
+
 def sibling_diagnostics(flags):
     invalid = "[[ (x == 1i) ]] [[ emp ]] normal"
     failed = "[[ emp ]] [[ (ret == 0i) ]] normal"
@@ -363,6 +390,8 @@ for flags in [[], ["--no-unfold"]]:
     interfaces(flags)
     rejected_predicates(flags)
     rejected_declaration(flags)
+    duplicate_axioms(flags)
+    forced_axiom(flags)
     sibling_diagnostics(flags)
     mixed_case_status(flags)
     bispec_body(flags)

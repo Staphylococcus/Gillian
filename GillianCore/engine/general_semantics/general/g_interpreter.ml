@@ -976,6 +976,14 @@ struct
                 eval_state
 
         let symb_exec_proc x pid v_args j params args eval_state () =
+          (* A summary can resolve an axiomatic call without supplying code.
+             Check before pushing a frame, including on forced execution. *)
+          (if Exec_mode.is_verification_exec !Config.current_exec_mode then
+             match Prog.get_proc eval_state.prog.prog pid with
+             | Some proc when Array.length proc.proc_body > 0 -> ()
+             | _ ->
+                 raise (Gillian_result.Exc.Gillian_error
+                   (OperationError (pid ^ " has no executable body."))));
           let { cs; state; i; loop_ids; b_counter; iframes; make_confcont; _ } =
             eval_state
           in

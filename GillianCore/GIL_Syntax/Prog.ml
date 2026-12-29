@@ -103,6 +103,18 @@ let get_preds (prog : ('a, 'b) t) : Pred.t list =
 let get_ospecs (prog : ('a, 'b) t) : Spec.t list =
   Hashtbl.fold (fun _ spec ac -> spec :: ac) prog.only_specs []
 
+(* Lookup selects one binding but iteration visits them all. A procedure's
+   case indices must refer to a single declaration throughout verification. *)
+let validate_axioms (prog : ('a, 'b) t) =
+  let seen = Hashtbl.create (Hashtbl.length prog.only_specs) in
+  Hashtbl.iter
+    (fun name (spec : Spec.t) ->
+      if Hashtbl.mem seen name then
+        raise (Gillian_result.Exc.compilation_error ?loc:spec.spec_location
+          ("Duplicate axiomatic specification for " ^ name));
+      Hashtbl.add seen name ())
+    prog.only_specs
+
 let get_specs ?(prefer_procedure_specs = false) (prog : ('a, 'b) t) : Spec.t list =
   (* A total body proof and its summary must use the same attached contract.
      Legacy axiomatic fallbacks remain available only without a body contract;

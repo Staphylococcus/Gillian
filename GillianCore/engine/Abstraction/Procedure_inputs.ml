@@ -123,6 +123,8 @@ let isolate_predicates cases rejected (prog : ('a, int) Prog.t) =
         { prog with preds }
 
 let validate ?cases (prog : ('a, int) Prog.t) =
+  (* Total verification already checked this before allocating case slots. *)
+  if Option.is_none cases then Prog.validate_axioms prog;
   (* Inspect only present procedures here. The verifier reports missing
      requested targets when it builds the proof inventory. *)
   let selected, _ =

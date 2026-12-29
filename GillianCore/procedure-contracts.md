@@ -49,6 +49,9 @@ during heap reasoning and keep them distinct from source names.
    callable declarations, [checked overlays](../Gillian-JS/lib/Compiler/JS2GIL_ParserAndCompiler.ml)
    and direct verifier inputs. Reject duplicate inputs and reserve `ret` for
    the result. Preserve [raw argument restrictions](GIL_Syntax/Proc.ml).
+   Declare each axiomatic specification once per file. Put multiple cases
+   under one header. Duplicate axioms fail compilation before the verifier
+   assigns case indices. A single axiom may coexist with a procedure body.
 2. **Check predicate scope before substitution.** From each PRE and POST,
    follow predicate calls transitively, even with unfolding off. Visit each
    source declaration once per traversal to handle cycles. Complete these
@@ -113,7 +116,9 @@ padding. Before padding or truncation, compare its length with
 exact match for **every** summary, including partial proofs and recursive
 uses. On mismatch, execute the body with the original vector if the mode's
 existing rules permit it. Otherwise report unsupported. Never widen a
-summary's domain by adapting the argument list.
+summary's domain by adapting the argument list. A `symb_exec` directive
+requires an executable body, even at matching arity. If only an axiom
+exists, verification reports unsupported (124).
 
 Partial `par` uses summaries only. In `par_f`, check every member's original
 argument count, summary eligibility and bindings before `build_args` or

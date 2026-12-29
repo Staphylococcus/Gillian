@@ -322,6 +322,28 @@ proc answer() { ret := x; return };
   | Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
   | Ok () -> Alcotest.fail "undeclared input entered the store"
 
+let duplicate_axioms () =
+  with_total [ "answer" ] @@ fun () ->
+  let prog = program {|
+axiomatic spec answer() [[ emp ]] [[ emp ]] normal
+proc answer() { ret := 0i; return };
+|} in
+  (* Direct clients can construct a table with duplicate bindings without
+     going through the linker. Reject it before choosing any case owner. *)
+  Hashtbl.add prog.only_specs "answer" (Hashtbl.find prog.only_specs "answer");
+  let reject f =
+    match Gillian_result.try_ f with
+    | Error (CompilationError { msg; _ }) ->
+        Alcotest.(check string) "duplicate declaration"
+          "Duplicate axiomatic specification for answer" msg
+    | Error e -> Alcotest.failf "%a" Gillian_result.Error.pp e
+    | Ok () -> Alcotest.fail "accepted ambiguous axiom"
+  in
+  reject (fun () -> ignore (Cases.create prog); Ok ());
+  reject (fun () ->
+      Prog_env.using_prog prog @@ fun () ->
+      V.verify_prog ~init_data:() prog false None)
+
 let restricted_store () =
   with_total [ "answer" ] @@ fun () ->
   let module N = Engine.Normaliser.Make (PState) in
@@ -1805,6 +1827,7 @@ proc answer(y) { ret := y; return };
       ("unproved support", support "emp");
       ("vacuous support", support "(0i == 1i)");
       ("undeclared input at verifier entry", undeclared_input);
+      ("duplicate axioms before case selection", duplicate_axioms);
       ("restricted normalization store", restricted_store);
       ("raised normalization failure", failed_normalization);
       ("invalid final local", failed_final_local);

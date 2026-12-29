@@ -1200,6 +1200,9 @@ module Prog : sig
   (** Get all only-specs *)
   val get_ospecs : ('a, 'b) t -> Spec.t list
 
+  (** Reject multiple axiomatic declarations for one name in a program. *)
+  val validate_axioms : ('a, 'b) t -> unit
+
   (** Get all specs *)
   val get_specs : ?prefer_procedure_specs:bool -> ('a, 'b) t -> Spec.t list
 
