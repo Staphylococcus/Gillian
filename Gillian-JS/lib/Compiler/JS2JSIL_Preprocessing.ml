@@ -398,7 +398,10 @@ let translate_lannots_in_exp
     (inside_stmt_compilation : bool)
     e =
   let is_e_expr = not (is_stmt e) in
-  if is_e_expr && inside_stmt_compilation then ([], [], None)
+  if
+    Exec_mode.is_concrete_exec !Config.current_exec_mode
+    || (is_e_expr && inside_stmt_compilation)
+  then ([], [], None)
   else
     let lcmds =
       parse_annots_formulae (List.filter is_logic_cmd_annot e.exp_annot)
@@ -414,9 +417,9 @@ let translate_lannots_in_exp
     in
 
     let use_subst_lcmd =
-      match usubst_lst with
-      | [] -> None
-      | [ UseSubst (spec_lab, subst_lst) ] ->
+      match (usubst_lst, e.exp_stx) with
+      | [], _ -> None
+      | [ UseSubst (spec_lab, subst_lst) ], (Call _ | New _) ->
           let subst_lst =
             List.map
               (fun (x, le) ->
@@ -424,8 +427,10 @@ let translate_lannots_in_exp
               subst_lst
           in
           Some (spec_lab, subst_lst)
+      | _, (Call _ | New _) ->
+          raise (EarlyError "use_subst may occur only once per call")
       | _ ->
-          raise (Failure "ONE USE SUBST PER FUNCTION CALL!!! BE REASONABLE!!")
+          raise (EarlyError "use_subst requires a function or constructor call")
     in
 
     let t_lcmds =
@@ -454,9 +459,11 @@ let translate_invariant_in_exp
     (sc_var : string)
     (e : JS_Parser.Syntax.exp) : (Asrt.t * string list) option =
   let invariant =
-    List.filter
-      (fun annot -> annot.annot_type == JS_Parser.Syntax.Invariant)
-      e.exp_annot
+    if Exec_mode.is_concrete_exec !Config.current_exec_mode then []
+    else
+      List.filter
+        (fun annot -> annot.annot_type == JS_Parser.Syntax.Invariant)
+        e.exp_annot
   in
   match invariant with
   | _ :: _ :: _ ->

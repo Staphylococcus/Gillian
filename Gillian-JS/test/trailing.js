@@ -46,24 +46,24 @@ function wrongBranch(b) {
   return x;
 }
 
-/** @id loop @pre (this == undefined) @post (ret == 1) */
+/** @id loop @pre (this == undefined) @post (ret == 2) */
 function loop() {
   var i = 0;
-  /* @invariant scope(i: #i) * types(#i : Num) * (is-int #i) * (0 <=# #i) * (#i <=# 1) [bind: #i] */
-  while (i < 1) {
+  /* @invariant scope(i: #i) * types(#i : Num) * (is-int #i) * (0 <=# #i) * (#i <=# 2) [bind: #i] */
+  while (i < 2) {
     i++;
-    /* @tactic assert(scope(i: #seen)) [bind: #seen]; assert((#seen == 1)) */
+    /* @tactic assert(scope(i: #seen)) [bind: #seen]; assert((0 <# #seen)) */
   }
   return i;
 }
 
-/** @id wrongLoop @pre (this == undefined) @post (ret == 1) */
+/** @id wrongLoop @pre (this == undefined) @post (ret == 2) */
 function wrongLoop() {
   var i = 0;
-  /* @invariant scope(i: #i) * types(#i : Num) * (is-int #i) * (0 <=# #i) * (#i <=# 1) [bind: #i] */
-  while (i < 1) {
+  /* @invariant scope(i: #i) * types(#i : Num) * (is-int #i) * (0 <=# #i) * (#i <=# 2) [bind: #i] */
+  while (i < 2) {
     i++;
-    /* @tactic assert(scope(i: #seen)) [bind: #seen]; assert((#seen == 0)) */
+    /* @tactic assert(scope(i: #seen)) [bind: #seen]; assert((#seen == 2)) */
   }
   return i;
 }
@@ -73,4 +73,52 @@ function afterReturn() {
   ;
   return 42;
   /* @tactic assert((1 == 2)) */
+}
+
+/** @id switchFallthrough @pre (this == undefined) @post (ret == 2) */
+function switchFallthrough() {
+  var x = 1;
+  switch (x) {
+    case 1:
+      x = 2;
+      /* @tactic assert((1 == 2)) */
+    case 2:
+      break;
+  }
+  return x;
+}
+
+/** @id switchDirect @pre (this == undefined) @post (ret == 2) */
+function switchDirect() {
+  var x = 2;
+  switch (x) {
+    case 1:
+      /* @tactic assert((1 == 2)) */
+    case 2:
+      break;
+  }
+  return x;
+}
+
+/** @id switchDefault @pre (this == undefined) @post (ret == 2) */
+function switchDefault() {
+  var x = 1;
+  switch (x) {
+    default:
+      x = 2;
+      /* @tactic assert((1 == 2)) */
+  }
+  return x;
+}
+
+/** @id boundCall */
+function boundCall(f) {
+  /* @tactic use_subst [ lbl : (#x: 1) ] */
+  f();
+}
+
+/** @id boundConstructor */
+function boundConstructor(F) {
+  /* @tactic use_subst [ lbl : (#x: 1) ] */
+  new F();
 }

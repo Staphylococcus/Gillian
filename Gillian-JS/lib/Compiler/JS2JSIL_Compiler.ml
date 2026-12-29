@@ -1933,7 +1933,7 @@ let rec translate_expr tr_ctx e :
       let x_r1 = fresh_var () in
       let proc_args = PVar x_fscope :: PVar x_this :: x_args_gv in
       let cmd_proc_call =
-        LCall (x_r1, PVar x_body, proc_args, Some tr_ctx.tr_err_lab, None)
+        LCall (x_r1, PVar x_body, proc_args, Some tr_ctx.tr_err_lab, call_subst)
       in
 
       (* goto [ x_r1 = empty ] next3 next4; *)

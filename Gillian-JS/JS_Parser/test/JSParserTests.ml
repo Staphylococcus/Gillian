@@ -839,13 +839,45 @@ let test_ordinary_trailing_comments () =
   assert_exp_eq plain (parse_string_exn (source ^ " /* ordinary */"));
   assert_exp_eq plain (parse_string_exn (source ^ " /* @unknown comment */"));
   assert_exp_eq plain
+    (parse_string_exn (source ^ " /** @requires module:foo */"));
+  assert_exp_eq plain
+    (parse_string_exn (source ^ " /** @import { Foo } from 'lib' */"));
+  assert_exp_eq plain
     (parse_string_exn ~parse_annotations:false
        (source ^ " /* @tactic assert((1 == 2)) */"))
 
-let test_dangling_invariant () =
-  match parse_string "function f() { /* @invariant emp */ }" with
-  | Error (Error.UnusedAnnotations _) -> ()
-  | _ -> Alcotest.fail "Expected an invariant without a statement to fail"
+let test_switch_tactics () =
+  let source =
+    "switch (x) { case 0:x++;/* @tactic first */case 1:/* @tactic second \
+     */default:x++;/* @tactic third */break; }"
+  in
+  match (rm_node (parse_string_exn source)).exp_stx with
+  | Switch
+      ( _,
+        [
+          (_, { exp_stx = Block [ _; first ]; _ });
+          (_, { exp_stx = Block [ second ]; _ });
+          (_, { exp_stx = Block [ _; third ]; _ });
+        ] ) ->
+      let tactic e =
+        match e.exp_annot with
+        | [ { annot_type = Tactic; annot_formula } ] -> annot_formula
+        | _ -> fail "Expected one tactic per clause"
+      in
+      check (list string) "tactics belong to their own clauses"
+        [ "first"; "second"; "third" ]
+        (List.map tactic [ first; second; third ])
+  | _ -> fail "Expected a trailing tactic, an empty case and a default break"
+
+let test_misplaced_annotations () =
+  let check source =
+    match parse_string source with
+    | Error (Error.UnusedAnnotations _) -> ()
+    | _ -> failf "Expected a misplaced annotation in %s" source
+  in
+  check "function f() { /* @invariant emp */ }";
+  check "switch (x) { case /* @tactic assert((1 == 2)) */ 1: break; }";
+  check "switch (x) { /* @tactic assert((1 == 2)) */ case 1: break; }"
 
 let suite =
   (* hack around oUnit *)
@@ -922,7 +954,8 @@ let suite =
     "test_setter" >:: test_setter;
     "trailing tactics" >:: test_trailing_tactics;
     "ordinary trailing comments" >:: test_ordinary_trailing_comments;
-    "dangling invariant" >:: test_dangling_invariant;
+    "switch tactics" >:: test_switch_tactics;
+    "misplaced annotations" >:: test_misplaced_annotations;
     "test_obj_init" >:: test_obj_init (* "test_fun_annot" >:: test_fun_annot; *);
   ]
 

@@ -142,10 +142,11 @@ let lower_eq_pos posa posb = Loc.pos_cmp posa posb <= 0
 
 type loc_compare = Before | After | Child | Parent
 
+(* Flow locations have exclusive ends. *)
 let compare_loc loca locb =
   let open Loc in
-  if lower_pos loca._end locb.start then Before
-  else if lower_pos locb._end loca.start then After
+  if lower_eq_pos loca._end locb.start then Before
+  else if lower_eq_pos locb._end loca.start then After
   else if lower_eq_pos loca.start locb.start && lower_eq_pos locb._end loca._end
   then Parent
   else if lower_eq_pos locb.start loca.start && lower_eq_pos loca._end locb._end
@@ -207,7 +208,7 @@ let rec with_start_loc start_loc ll =
   match ll with
   | [] -> []
   | (loc, a) :: r ->
-      let nl = char_after loc in
+      let nl = char_plus loc 0 in
       (start_loc, (loc, a)) :: with_start_loc nl r
 
 (* Takes a list of annotations (with locs), check if its empty. If it is not it raises the appropriate UnusedAnnotations error *)
@@ -221,14 +222,13 @@ let check_unused_annots (loc : loc) annotation_l =
   ()
 
 let trailing_tactic (loc, annotations) =
-  match annotations with
+  let invariants =
+    List.filter (fun a -> a.annot_type = Invariant) annotations
+  in
+  check_unused_annots loc [ (loc, invariants) ];
+  match List.filter (fun a -> a.annot_type = Tactic) annotations with
   | [] -> None
-  | _ ->
-      let misplaced =
-        List.filter (fun a -> a.annot_type <> Tactic) annotations
-      in
-      check_unused_annots loc [ (loc, misplaced) ];
-      Some (mk_exp Skip loc annotations)
+  | tactics -> Some (mk_exp Skip loc tactics)
 
 (* Add annotations to a JSParser expression. *)
 let add_annot annots exp = { exp with exp_annot = exp.exp_annot @ annots }
@@ -1031,10 +1031,18 @@ and transform_statement
       let trans_discr =
         transform_expression ~parent_strict expr_annots discriminant
       in
-      let trans_cases =
-        List.map (transform_case ~parent_strict other_annots) cases
+      let add_case ((case_loc, _) as case) (remaining, cases) =
+        let before, inside =
+          List.partition
+            (fun (l, _) -> lower_pos l.Loc.start case_loc.Loc.start)
+            remaining
+        in
+        (before, transform_case ~parent_strict inside case :: cases)
       in
-      (* This might lose some annotations between the end of a case and the beginning of the next one *)
+      let before_cases, trans_cases =
+        List.fold_right add_case cases (other_annots, [])
+      in
+      check_unused_annots loc before_cases;
       mk_exp (Switch (trans_discr, trans_cases)) loc leading_annots
   | Statement.(Throw Throw.{ argument; comments = _ }) ->
       let trans_arg =
@@ -1214,26 +1222,23 @@ and transform_statement
   | _ -> raise (ParserError (Unhandled_Statement loc))
 
 and transform_case ~parent_strict annots case =
-  (* I don't know how correct the following is. *)
   let open Statement.Switch.Case in
   let lcase, { test; consequent; comments = _ } = case in
-  let inner_annots = List.filter (fun (l, _) -> child l lcase) annots in
-  let test_end, trans_test =
+  let test_end, trans_test, body_annots =
     match test with
-    | None ->
-        (* `default` is of length 7 *)
-        let test_end = char_plus lcase 7 in
-        let trans_test = DefaultCase in
-        (test_end, trans_test)
+    | None -> (Loc.first_char lcase, DefaultCase, annots)
     | Some (le, e) ->
-        let test_end = char_after le in
-        let trans_test =
-          Case (transform_expression ~parent_strict [] (le, e))
+        let test_annots, body_annots =
+          List.partition
+            (fun (loc, _) -> lower_pos loc.Loc.start le.Loc._end)
+            annots
         in
-        (test_end, trans_test)
+        check_unused_annots le test_annots;
+        let test = transform_expression ~parent_strict [] (le, e) in
+        (char_after le, Case test, body_annots)
   in
   let trans_cons =
-    trans_stmt_list ~parent_strict test_end consequent inner_annots
+    trans_stmt_list ~parent_strict test_end consequent body_annots
   in
   (trans_test, mk_exp (Block trans_cons) test_end [])
 

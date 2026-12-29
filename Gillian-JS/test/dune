@@ -1,2 +1,12 @@
 (cram
- (deps %{bin:gillian-js} trailing.js))
+ (deps %{bin:gillian-js} trailing.js execution.js documentation.js))
+
+(test
+ (name compilerTests)
+ (libraries gillian js2jsil_lib alcotest)
+ (deps trailing.js dangling.js execution.js)
+ (action
+  (progn
+   (run %{test} verification)
+   (run %{test} concrete)
+   (run %{test} dangling))))
