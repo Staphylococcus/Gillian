@@ -20,6 +20,10 @@ You can view the latest documentation [here](https://GillianPlatform.github.io).
 
 ## Total verification cases
 
+See [procedure contract bindings](GillianCore/procedure-contracts.md) for
+the decision on entry values, private observations and summary reuse.
+The document lists known false proofs and the expected fixes.
+
 ### JSON report for total verification
 
 Use `--proof-report FILE` with `verify --total` to read case results without
@@ -132,7 +136,7 @@ fresh, distinct output names. Before evaluating the arguments, the verifier
 checks the outputs against every free logical variable in those arguments,
 the current proof state and any suspended caller.
 
-A variable that occurs only in a postcondition can take a value during
+A logical variable that occurs only in a postcondition can take a value during
 matching. A caller cannot choose that value through `use_subst`. In total
 mode a substitution selects only cases with the requested label and
 can supply each declared input witness at most once. When a call omits

@@ -1,0 +1,265 @@
+# Which values can a procedure contract name?
+
+**Decision for ROA-6835.** Bind each input once per call in both
+the public precondition (PRE) and public postcondition (POST). Check private
+observations against the actual exit store. Only logical witnesses can acquire
+existential values during contract matching.
+
+This is the target behavior. At `f7e67665` the fork still accepts false
+proofs. ROA-6836 covers entry validation and call arity. ROA-6837 covers
+final matching, omitted results and summary agreement. ROA-6839 covers
+scope preservation.
+
+## Binding rules
+
+| Name | PRE | POST at body exit | Caller using the summary |
+| --- | --- | --- | --- |
+| Formal `x` | Argument at its position, or `undefined` if missing | Same entry value, even after `x := …` | Substitute that call's input only at matching arity |
+| Surplus `raw_args` slot | Corresponding actual argument | Same entry value | Use the complete argument vector |
+| `ret` | Forbidden | Actual result for this completion | Fresh result constrained only by the public POST |
+| Other bare program name | Forbidden | Forbidden, even if a local exists | Never learn or export it |
+| Explicit abstract location (`Expr.ALoc`) | Forbidden | Forbidden | Disqualifies the summary |
+| Logical `#a` free in PRE | Fixed for this case | Same identity through all expansions | Match against this invocation |
+| POST-only `#w` | Absent | Existential, subject to all its constraints | Fresh per invocation, never caller-selected |
+| `--proof-final-local=f:x:#w` | No binding | Require the final slot `x` and check `x v== #w` | Only the public facts about `#w` survive |
+| `verify_scope` | No binding | Require the final source and check equality to the target scope list | Keep the public list and witness, omit the private equality |
+
+Assignment changes the executable slot only. Snapshot values and location
+identities without copying the heap. Express updates through `ret`, final
+heap facts or an explicit observation. In JavaScript use
+`scope(x: #value) * (ret == #value)`
+to compare a lexical local with the result. A bare GIL name cannot perform
+that lookup.
+
+Reserve abstract locations for the verifier. Reject `Expr.ALoc` in every
+PRE and POST, including both [GIL spellings](gil_parser/GIL_Lexer.mll) `_$l_x`
+and `_$l_#x`. Check the expression kind, even in nested terms and direct
+AST inputs. A concrete location such as `$lobj` remains legal, as does a
+logical variable such as `#loc_0`. Use `(ret == #w) * types(#w : Obj)` for
+an object witness. [Matching](engine/Abstraction/MP.ml) must establish the
+type from the actual result. Preserve identities that the verifier creates
+during heap reasoning and keep them distinct from source names.
+
+## Enforcement points
+
+1. **Validate source before pruning.** Match ordered formals to the body.
+   Check every PRE and POST against [Spec.input_params](GIL_Syntax/Spec.ml)
+   and the table above, even for contradictory cases. Include linked imports,
+   callable declarations, [checked overlays](../Gillian-JS/lib/Compiler/JS2GIL_ParserAndCompiler.ml)
+   and direct verifier inputs. Reject duplicate inputs and reserve `ret` for
+   the result. Preserve [raw argument restrictions](GIL_Syntax/Proc.ml).
+2. **Check predicate scope before substitution.** From each PRE and POST,
+   follow predicate calls transitively, even with unfolding off. Visit each
+   source declaration once per traversal to handle cycles. Complete these
+   checks before joining declarations, dropping facts or expanding calls.
+   Require unique names across each declaration's full
+   [parameter list](GIL_Syntax/Pred.ml), including inputs and outputs
+   together. Calls may repeat arguments.
+   In all definitions, facts and guards, reject explicit abstract locations
+   and any `Expr.PVar` outside that declaration's own parameters.
+   Check actual arguments in the enclosing scope. A procedure formal,
+   `ret` or an outer predicate parameter cannot implicitly bind a name
+   inside the callee. Otherwise [substitution](engine/general_semantics/subst.ml)
+   can turn an unbound name into a fresh logical witness. Report the
+   predicate and offending name as a preprocessing error in every referring
+   case, following the selection rules below.
+3. **Recheck after expansion.** [Preprocessing](engine/Abstraction/LogicPreprocessing.ml)
+   must check instantiated names before reduction, respecting predicate binders.
+   [Normalization](engine/Abstraction/Normaliser.ml) may constrain only declared
+   inputs. Check the initial store domain and pin the input values across
+   simplification. Repeat these checks in direct verifier calls.
+4. **Separate public and private matching.** [Verifier](engine/Abstraction/Verifier.ml)
+   must build the public substitution from pinned inputs and the actual result.
+   Resolve private sources separately from the exit store, even for a formal
+   of the same name. Require presence, allowing `undefined`. Validate fresh
+   targets in every original POST. Preserve private equalities for surviving
+   alternatives even if simplification erases a witness. Zero alternatives
+   still mean false. Keep these rules local to procedure contracts.
+5. **Reuse only public facts.** Apply the following rules to direct calls
+   and `Apply` in both modes and each member of a partial `par` call.
+   Reject output bindings via `use_subst`.
+
+### JavaScript scope across POST alternatives
+
+[JavaScript lowering](../Gillian-JS/lib/JSLogic/JSSpec.ml) must track which
+original alternatives use the function's final scope chain before any
+simplification. Check each case separately. A global lookup alone needs
+no final scope. For a nonempty POST in a verified normal non-entry case,
+the current format supports one `verify_scope` binding for the whole case.
+
+- If every alternative needs the chain, emit the binding and check the
+  private equality on every surviving alternative.
+- If none needs it, omit the binding.
+- If only some need it, report the case as unsupported. Never drop the
+  equality, impose it on the other alternatives or publish a summary.
+
+Treat any other case that needs a final scope check its format cannot
+express as unsupported too. During verification, carry the reason to case
+selection, exclude the procedure's summary and keep its body available.
+For a selected case in isolation, exit 124 in either mode and include one
+`unknown` row with the reason in a requested total report. Standalone
+compilation must report unsupported (124). Neither path may write a weaker
+JSIL or GIL contract. Keep existing validation for explicit `verify_scope`
+metadata in GIL and overlays, including rejection of orphan witnesses.
+
+### Argument count and result at a call
+
+[Body execution](engine/general_semantics/general/g_interpreter.ml) binds
+missing formals to `undefined` and gives extra arguments no formal slots.
+The `args` command sees the original vector, including extras and excluding
+padding. Before padding or truncation, compare its length with
+`Spec.summary_arity` (the full `raw_args` vector when present). Require an
+exact match for **every** summary, including partial proofs and recursive
+uses. On mismatch, execute the body with the original vector if the mode's
+existing rules permit it. Otherwise report unsupported. Never widen a
+summary's domain by adapting the argument list.
+
+Partial `par` uses summaries only. In `par_f`, check every member's original
+argument count, summary eligibility and bindings before `build_args` or
+`run_par_spec`. If any member lacks a usable summary or has mismatched
+arity, report unsupported for the whole command (124). Never execute
+members sequentially or use a subset. Keep `par` outside the total fragment.
+
+[Summary matching](engine/Abstraction/PState.ml) checks PRE against these
+inputs. For each feasible completion, give the caller a fresh symbolic
+result shared by all occurrences of `ret` in that POST alternative. Give
+parallel members separate fresh results and witnesses, even for repeated
+calls to the same procedure. The caller must establish its claim for
+**every** result the public facts allow.
+If POST omits `ret`, it supplies no result constraint. Never default to
+`undefined`, reuse the destination's prior value or let the caller pick a
+convenient witness. If the verifier cannot represent this result, decline
+summary reuse and execute the body when permitted, else report unsupported.
+The body must still produce an actual result.
+
+## Outcomes and controls
+
+Use the [v1 result contract](../README.md#version-1) without adding verdicts.
+Give the procedure, original case index, phase, offending name, reason and
+source location when available. Exit codes below describe isolated runs.
+
+| Condition | Partial and total CLI | Total report when requested |
+| --- | --- | --- |
+| Malformed syntax or structurally invalid metadata that prevents loading | Compilation error, 2 | No usable report |
+| Selected case under verification with an illegal PRE or POST name | Reject during preprocessing, 1 | `unproved` with `is_preprocessing: true` |
+| Valid obligation outside supported semantics | Explain limitation, 124 | `unknown` with reason |
+| False claim or missing required exit value | Analysis failure, 1 | `unproved` with diagnostic |
+| Valid successful check | Success, 0 | `proved` |
+
+Validate names even outside the [requested cases](engine/Abstraction/Total_cases.ml).
+An illegal name in any case disqualifies the whole procedure's summary.
+Keep its executable body available. An unselected case has no report row
+and its name error alone does not fail the run. Requested cases that the
+verifier skips or trusts retain their single `unknown` row. Never overwrite
+that row or use an invalid contract as an assumption. Errors that prevent
+linking still abort the run.
+
+Complete the report with one row per requested case. A caller that needs
+an unavailable summary gets `unknown` unless it has an independent failure
+or executes the body. Mixed runs retain the existing aggregate exit policy.
+Reject incomplete reports. Only a valid infeasible PRE can justify
+`vacuously_proved`. An internal error (125) fails the regression.
+
+### Regression cases
+
+Run both modes with unfolding on and off. Check body and summary paths
+independently, including direct calls and literal `Apply`. Use
+`--proof-dependency=caller:helper` in total mode to isolate binding from
+proof order. Compare with `--total --closed-entry --proc=caller`.
+
+- **Invented input.** Keep the invalid PRE `x == 1i` on a parameterless
+  helper returning `x` and promising `ret == 1i`. Let the caller claim the
+  same result. Checking the helper alone fails preprocessing (exit 1), even
+  if PRE also contains false. Request both in total summary mode and expect
+  helper `unproved`, caller `unknown` and exit 124. With closed entry on the
+  caller alone, ignore the invalid contract and execute the helper. Expect
+  only caller `unproved` for `Undefined variable: x`, exit 1. Both reports
+  must be complete. Declare `x` as a formal instead. Passing `1i` proves
+  the result and passing `0i` fails.
+- **Unbound predicate name.** With `pred P(): (x == 1i);`, the baseline
+  proves POST `P()` after `x := 0i; ret := x`. Reject `x` during preprocessing
+  and exclude the summary, even if the procedure declares `x` or reaches
+  `P()` through `pred Q(x): P();`. Repeat in PRE and POST with a free
+  name in a fact or guard. With `pred P(): emp; facts: (x == 1i);`, reject
+  PRE `P()` before invoking the solver (the partial baseline exits 125
+  with `--no-unfold`). Change the original declaration to
+  `pred P(x): (x == 1i);` and use POST `P(ret)`. Returning `0i` must now
+  fail at the postcondition check and returning `1i` must pass.
+- **Duplicate predicate parameters.** With `pred P(x; x): (x == 1i);`,
+  the baseline proves POST `P(ret; 1i)` for a return value of `0i` only
+  with unfolding on. In both settings, reject the duplicate `x` during
+  preprocessing and exclude the summary. Apply the same rule to two inputs
+  or two outputs with the same name. With `pred P(x; y): (y == x);`,
+  POST `P(ret; 1i)` must fail for `0i` and pass for `1i`. POST `P(ret; ret)`
+  must pass for either result.
+- **Abstract location.** A helper with PRE `emp` returns `1i` and promises
+  `ret == _$l_x`. At the baseline both summary modes prove the caller's
+  `types(ret : Obj)`. Closed entry refutes it. Require the same preprocessing
+  failure and summary exclusion as for the invented input, including for
+  `_$l_#x`, a PRE occurrence or a folded predicate. With a helper returning
+  `$lobj`, both `ret == $lobj` and the typed witness above must support the
+  caller's claim.
+- **Omitted result.** A helper with PRE and POST `emp` returns `1i`.
+  Summary reuse cannot prove a caller's claim of `undefined` or even `1i`.
+  Executing the body proves only the latter. An explicit `ret == undefined`
+  with a matching body must support that caller claim.
+- **Argument count.** Have the helper return `args`. For zero formals use
+  POST `ret == {{ }}`. For one formal `x` use `ret == {{ x }}`. Calling the
+  first with `1i` returns `{{ 1i }}`. Calling the second with no arguments
+  returns `{{ }}`. Reject summary reuse in both cases. Inlining must refute
+  `{{ }}` and `{{ undefined }}`, respectively. Explicitly passing
+  `undefined` to the one-parameter helper must give `{{ undefined }}`.
+- **Parallel arguments.** In partial mode repeat both mismatches with
+  `par`. Expect 124 even when only the second member has the wrong count,
+  as in `par [ok := "helper"(); ret := "helper"(1i)]` for the zero-formal
+  helper. The baseline proves `ret == {{ }}` here. Check that the exact
+  calls with zero arguments and one explicit `undefined`, respectively,
+  still prove their matching results. Expect 124 in total mode for all
+  these parallel calls.
+- **Invented final value.** After `x := 0i; ret := x` in a parameterless
+  procedure, reject the bare claim `x == 1i`. An explicit final observation
+  must prove `#w == 0i` and reject `#w == 1i`. Reject JavaScript
+  `@post (ret == x)` for a private or undeclared `x`. With the scope check
+  above, a function that sets `x` to zero and returns one fails.
+- **Mixed JavaScript POST.** Give that function
+  `@post scope(x: #value) * (ret == #value); (ret == 2)`. The baseline
+  omits `verify_scope` in both JSIL and GIL. Expect unsupported in either
+  order, even if `(0 == 1)` replaces `(ret == 2)`. With two local
+  observations, check that both share one binding. With two result-only
+  alternatives, check that neither requires one.
+- **Reassigned formal.** At the baseline both modes prove this caller via
+  the summary, while total closed-entry execution refutes it.
+
+```text
+spec helper(x)
+[[ (x == 1i) ]] [[ (ret == x) ]] normal
+proc helper(x) { x := 0i; ret := x; return };
+spec caller()
+[[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { ret := "helper"(1i); return };
+```
+
+The helper returns `0i` but promises its input `1i`. Under this decision the
+helper fails and the caller lacks a valid summary. Change the helper's POST
+to `ret == 0i` and the caller must fail for a claim of `1i` and pass for
+`0i`. Remove the assignment instead and both original claims hold.
+
+## Compatibility
+
+The binding rules apply to partial and total proofs. Upstream partial
+verification also accepted the invented input and invented final value
+examples. The fork adds
+[closed entry](../Gillian-JS/regressions/closed-entry/README.md)
+(execute helpers, never publish the entry as a summary), total proof ordering,
+rank checks and v1 reports. This decision extends the total summary arity
+check to partial verification. Keep `raw_args` restricted
+to total non-entry helpers with the formal prefix and proof-only surplus
+slots. Final-local options require a fresh total run.
+
+Recheck existing proofs and dependent callers before reuse, including
+parallel calls, calls with mismatched arity, explicit abstract locations,
+predicates with undeclared names or duplicate parameters and POSTs that
+omit `ret` or mention reassigned formals. Recheck JavaScript cases that
+mix alternatives with and without a final scope observation.
+To preserve an intended final-value claim, use an explicit observation.
+A bare formal would check the input.
