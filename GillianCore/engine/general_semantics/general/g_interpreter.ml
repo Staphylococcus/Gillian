@@ -909,13 +909,15 @@ struct
 
         (* A procedure can observe the original vector via [args]. Only its
            executable store may adapt that vector to the formal parameters. *)
-        let partial_summary_args pid (spec : MP.spec) params v_args =
-          if Exec_mode.is_verification_exec !Config.current_exec_mode then (
-            if List.length v_args <> Spec.summary_arity spec.data then
-              raise (Gillian_result.Exc.Gillian_error (OperationError
-                (pid ^ " requires exact call arity for a procedure summary.")));
-            v_args)
-          else build_args v_args params
+        let partial_summary_args (spec : MP.spec) params v_args =
+          if not (Exec_mode.is_verification_exec !Config.current_exec_mode) then
+            Some (build_args v_args params)
+          else if List.length v_args = Spec.summary_arity spec.data then Some v_args
+          else None
+
+        let reject_summary_arity pid =
+          raise (Gillian_result.Exc.Gillian_error (OperationError
+            (pid ^ " requires exact call arity for a procedure summary.")))
 
         let process_ret_cont
             new_j
@@ -1180,20 +1182,31 @@ struct
             if !inline then symb_exec_proc ()
             else
               match spec with
+              | Some _ when !symb_exec_next ->
+                  symb_exec_next := false;
+                  symb_exec_proc ()
               | Some spec -> (
-                  (* Fmt.pr "Calling %s WITH SPEC\n" pid; *)
-                  match !symb_exec_next with
-                  | true ->
-                      symb_exec_next := false;
-                      symb_exec_proc ()
-                  | false ->
-                      let args =
-                        match prog.totality, spec.data.spec_raw_args with
-                        | Some _, _ -> v_args (* Already checked, including raw slots. *)
-                        | None, Some _ ->
-                            Totality.unsupported "raw argument summaries require total verification."
-                        | None, None -> partial_summary_args pid spec params v_args
-                      in
+                  let args =
+                    match prog.totality, spec.data.spec_raw_args with
+                    | Some _, _ -> Some v_args (* Already checked, including raw slots. *)
+                    | None, Some _ ->
+                        Totality.unsupported "raw argument summaries require total verification."
+                    | None, None -> partial_summary_args spec params v_args
+                  in
+                  match args with
+                  | None -> (
+                      (* Outside an incomplete summary's domain, go straight to
+                         its body. Trying an adapted PRE could spuriously match. *)
+                      match Prog.get_proc prog.prog pid with
+                      | Some p when spec.data.spec_incomplete
+                                    && not !Config.Verification.total
+                                    && Array.length p.proc_body > 0 ->
+                          if Call_stack.recursive_depth cs pid >= !Config.max_branching then
+                            raise (Gillian_result.Exc.Gillian_error (OperationError
+                              (pid ^ " incomplete summary fallback exhausted the expansion budget.")));
+                          symb_exec_proc ()
+                      | _ -> reject_summary_arity pid)
+                  | Some args ->
                       (match prog.totality with
                       | Some ctx when ctx.name = pid ->
                           Total_cases.use_induction prog.current_check
@@ -1283,8 +1296,9 @@ struct
                 | Some spec ->
                     if Option.is_some spec.data.spec_raw_args then
                       Totality.unsupported "raw argument summaries are not supported in parallel calls.";
-                    let args = partial_summary_args pid spec params v_args in
-                    (spec, var_name, pid, args, bindings)
+                    (match partial_summary_args spec params v_args with
+                    | Some args -> (spec, var_name, pid, args, bindings)
+                    | None -> reject_summary_arity pid)
                 | None ->
                     failwith
                       "Found function without specification in a parallel call")

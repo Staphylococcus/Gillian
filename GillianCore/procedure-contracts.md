@@ -177,6 +177,14 @@ uses. On mismatch, execute the body with the original vector if the mode's
 existing rules permit it. Otherwise report unsupported. Never widen a
 summary's domain by adapting the argument list.
 
+In partial verification, a direct call or `Apply` outside an `incomplete`
+summary's arity goes straight to the executable body. Even a successful PRE
+match on adapted arguments would describe a different call. Use the existing
+recursive expansion budget for this fallback and report unsupported (124)
+on exhaustion. A complete summary, a bodyless declaration or a parallel
+member still requires the exact count. Exact calls retain the usual PRE
+matching and incomplete-spec fallback.
+
 For recursive calls, check the full vector before evaluating the variant.
 Only executable formals participate in the rank. A missing argument must
 report an arity mismatch even if padding it would also fail the rank check.

@@ -284,6 +284,44 @@ proc caller() {{ {command}; return }};
               message="operation outside the totality fragment")
 
 
+def incomplete_arity(flags):
+    contract = """incomplete spec helper(x)
+[[ (x == 0i) ]] [[ (ret == {{ x }}) ]] normal
+"""
+    body = "proc helper(x) { ret := args; return };\n"
+    caller = """spec caller() [[ emp ]] [[ (ret == {{ CLAIM }}) ]] normal
+proc caller() { ret := CALL; return };
+"""
+    # A surplus call can satisfy the PRE after truncation. Never try that
+    # summary, even when it would succeed on the adapted arguments.
+    mismatch = "helper requires exact call arity"
+    for args, adapted in [("", "undefined"), ("1i, 2i", "1i"), ("0i, 2i", "0i")]:
+        for call in call_forms("helper", args):
+            proof = caller.replace("CALL", call)
+            check(contract + body + proof.replace("CLAIM", args), 0, *flags)
+            check(contract + body + proof.replace("CLAIM", adapted), 1, *flags,
+                  message="Couldn't satisfy postcondition")
+            check("axiomatic " + contract + proof.replace("CLAIM", adapted),
+                  124, *flags, message=mismatch)
+        par = f'par [ok := "helper"(0i); ret := "helper"({args})]'
+        check(contract + body + caller.replace("ret := CALL", par).replace("CLAIM", adapted),
+              124, *flags, message=mismatch)
+
+    # Exact calls still use the existing fallback when the PRE fails.
+    for call in call_forms("helper", "1i"):
+        check(contract + body + caller.replace("CALL", call).replace("CLAIM", "1i"),
+              0, *flags)
+
+    recursive = contract.replace("{{ x }}", "{{ }}") + """proc helper(x) {
+  goto [x == 0i] step done;
+step: ret := "helper"(); return;
+done: ret := args; return
+};"""
+    check(recursive, 0, *flags)
+    cycle = contract + 'proc helper(x) { ret := "helper"(0i, 2i); return };'
+    check(cycle, 124, *flags, message="incomplete summary fallback exhausted")
+
+
 def recursive_arity(flags):
     source = """spec count(n)
 [[ (n == #n) * types(#n : Int) * (0i i<= #n) ]]
@@ -423,6 +461,7 @@ if __name__ == "__main__":
     partial_equalities()
     for flags in [[], ["--no-unfold"]]:
         arity(flags)
+        incomplete_arity(flags)
         recursive_arity(flags)
         raw_arity(flags)
         lemma_scope(flags)
