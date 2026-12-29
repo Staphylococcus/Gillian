@@ -1,0 +1,11 @@
+spec impossible()
+[[ emp ]] [[ (ret == {{ #act }}) * (0i == 1i) ]] verify_scope (scope; {{ #act }}) normal
+proc impossible() { scope := {{ 0i }}; ret := scope; return };
+
+spec matching()
+[[ emp ]] [[ (ret == {{ #act }}) * (0i == 1i); (ret == {{ #act }}) ]] verify_scope (scope; {{ #act }}) normal
+proc matching() { scope := {{ 0i }}; ret := scope; return };
+
+spec mismatch()
+[[ emp ]] [[ (ret == {{ #act }}) * (0i == 1i); (ret == {{ #act }}) ]] verify_scope (scope; {{ #act }}) normal
+proc mismatch() { scope := {{ 0i }}; ret := {{ 1i }}; return };

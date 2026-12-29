@@ -1,0 +1,10 @@
+nounfold pred UnitP() : emp;
+nounfold pred ImpossibleP() : (0i == 1i);
+
+lemma PossibleWand()
+[[ emp ]] [[ UnitP() -* UnitP() ]]
+[* package (UnitP() -* UnitP()) *]
+
+lemma ImpossibleWand()
+[[ emp ]] [[ emp ]]
+[* package (UnitP() -* ImpossibleP()) *]

@@ -5,6 +5,27 @@ Previously, postcondition normalization could remove every alternative and
 `MP.build_mp []` would return an immediately successful match. The matching plan
 now consumes `false` in that case. A surviving `emp` alternative still succeeds.
 
+An empty source list (`[[ ]]`) means the procedure specification lacks a
+postcondition. The verifier checks every case of a procedure under verification
+before unfolding can discard infeasible preconditions. It reports the same
+input error even if a valid sibling survives or the user passes `--no-unfold`.
+If the source supplies alternatives and unfolding rules them all out, a
+returning procedure must fail its final postcondition check. An unreachable
+return still vanishes in partial verification.
+
+`scope-post.gil` checks `verify_scope` with and without unfolding. When the
+last alternative disappears, the verifier still checks false at the return.
+When an alternative survives, the scope must still match its witness. The
+fixture covers both a matching scope and a different return value.
+
+`bound-post.gil` exercises predicate substitution. Binding `n` to `1i` turns
+the only definition of `IsZero` into `1i == 0i`, so unfolding removes the last
+conclusion. Binding `n` to `0i` keeps it. The core `Postconditions` test checks
+the alternative counts directly. In `false-post-substitution.jsil` the
+substitution stays empty and the matcher rejects the surviving assertion.
+`wand-post.gil` checks packaging against a predicate with an `emp` definition
+and one with no surviving definitions.
+
 Self-recursive lemmas now require a checked natural integer variant:
 
 - The expression depends only on formal parameters (`n` or `#n`). Its normalized
@@ -47,7 +68,7 @@ GILLIAN_JS=gillian-js python3 Gillian-JS/regressions/lemma-soundness/run.py
 records its source hash, command, output and expected exit/message. A crash,
 timeout or unrelated rejection does not satisfy a negative control.
 
-The 43 controls include valid nonrecursive and inductive proofs, false conclusions
+The controls include valid nonrecursive and inductive proofs, false conclusions
 before/after substitution, absent/increasing/constant/negative/non-integer ranks,
 false base cases, macros and caller selection. One split-precondition control has
 one passing proof case and one failing base case; its caller must not get the

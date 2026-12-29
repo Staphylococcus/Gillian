@@ -1,0 +1,4 @@
+spec answer()
+[[ emp ]] [[ (ret == 0i) ]] normal;
+[[ (0i == 1i) ]] [[ ]] normal
+proc answer() { ret := 0i; return };

@@ -306,12 +306,15 @@ struct
             else None)
           posts
       in
-      (* Both views use the identical normalization substitution. Only the
-         verifier receives the checked local equality; saved posts stay public. *)
+      (* Normalisation can also eliminate the last alternative without
+         unfolding. Only surviving posts need the verifier's scope equality. *)
       let verifier_scope =
-        Option.map
-          (Spec.map_verifier_scope (SSubst.subst_in_expr subst ~partial:true))
-          verifier_scope
+        match posts with
+        | [] -> None
+        | _ ->
+            Option.map
+              (Spec.map_verifier_scope (SSubst.subst_in_expr subst ~partial:true))
+              verifier_scope
       in
       let final_locals = List.map
           (Spec.map_verifier_scope (SSubst.subst_in_expr subst ~partial:true))
@@ -589,15 +592,8 @@ struct
       spec.spec_sspecs;
     if not spec.spec_to_verify then ([], spec)
     else
-      let () =
-        List.iter
-          (fun (sspec : Spec.st) ->
-            if sspec.ss_posts = [] then
-              failwith
-                ("Specification without post-condition for function "
-               ^ spec.spec_name))
-          spec.spec_sspecs
-      in
+      (* Direct verifier callers can bypass logic preprocessing. *)
+      let () = LogicPreprocessing.validate_source_posts spec in
       L.verbose (fun m ->
           m
             ("-------------------------------------------------------------------------@\n"

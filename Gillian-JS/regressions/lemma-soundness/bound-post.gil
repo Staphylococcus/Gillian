@@ -1,0 +1,9 @@
+pure pred IsZero(n : Int) : (n == 0i);
+
+lemma Incompatible()
+[[ emp ]] [[ IsZero(1i) ]]
+[* *]
+
+lemma Compatible()
+[[ emp ]] [[ IsZero(0i) ]]
+[* *]

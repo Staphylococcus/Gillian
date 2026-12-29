@@ -593,14 +593,15 @@ let unfold_spec
         (fun (post, _) -> Simplifications.admissible_assertion post)
         posts
     in
-    (* No surviving alternative means false. Preserve that obligation for the
-       verifier instead of turning a contradictory postcondition into a crash. *)
-    let posts =
-      if posts = [] then [ ([ Asrt.Pure Expr.false_ ], spec.spec_location) ]
-      else posts
+    (* The source scope has already passed validation. A synthetic false
+       post has no public witness for the scope equality to bind. *)
+    let ss_posts, ss_verifier_scope =
+      match (sspec.ss_posts, posts) with
+      | _ :: _, [] -> ([ ([ Asrt.Pure Expr.false_ ], spec.spec_location) ], None)
+      | _ -> (posts, sspec.ss_verifier_scope)
     in
     List.map
-      (fun pre -> Spec.{ sspec with ss_pre = pre; ss_posts = posts })
+      (fun ss_pre -> Spec.{ sspec with ss_pre; ss_posts; ss_verifier_scope })
       pres
   in
   let spec_sspecs =
@@ -966,9 +967,21 @@ let add_closing_tokens preds =
       Hashtbl.replace preds pred_name close_token)
     guarded_predicates
 
+let validate_source_posts (spec : Spec.t) =
+  if spec.spec_to_verify
+     && List.exists (fun (s : Spec.st) -> s.ss_posts = []) spec.spec_sspecs
+  then
+    raise
+      (Gillian_result.Exc.analysis_failure ~is_preprocessing:true
+         ~in_target:spec.spec_name ?loc:spec.spec_location
+         ("Specification without post-condition for function " ^ spec.spec_name))
+
 let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog.t =
   Total_cases.with_input_names cases @@ fun () ->
   Preparation_provenance.with_preprocess prog @@ fun () ->
+  (* Unfolding can discard an entire case when its precondition is infeasible. *)
+  List.iter validate_source_posts
+    (Prog.get_specs ~prefer_procedure_specs:!Config.Verification.total prog);
   L.Phase.with_normal ~title:"Logic preprocessing" @@ fun () ->
   Prog_env.using_prog prog @@ fun () ->
   let procs = prog.procs in
