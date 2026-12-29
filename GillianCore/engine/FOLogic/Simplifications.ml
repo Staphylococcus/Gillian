@@ -554,7 +554,7 @@ let simplify_pfs_and_gamma
       (* Unit types *)
       let simplify_unit_types () =
         Type_env.iter gamma (fun x t ->
-            let e = Expr.from_var_name x in
+            let e = Type_env.var_expr x in
             match t with
             | UndefinedType -> SESubst.put result e (Lit Undefined)
             | NullType -> SESubst.put result e (Lit Null)
@@ -1141,7 +1141,7 @@ let simplify_pfs_and_gamma
                     (BinOp
                        ( Expr.zero_i,
                          ILessThanEqual,
-                         UnOp (LstLen, Expr.from_var_name v) ))
+                         UnOp (LstLen, Type_env.var_expr v) ))
               | _ -> ()));
 
           simplification_phase "list_analysis" (PFS.length lpfs) (fun () ->

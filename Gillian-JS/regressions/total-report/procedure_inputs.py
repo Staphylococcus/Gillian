@@ -302,8 +302,10 @@ proc answer(y) { ret := 0i; return };"""
         for witness in ["#lvar_0", "#loc_0", "#w"]:
             source = constrained.replace("#lvar_0", witness)
             check(source, 0, *flags)
-            # Returning y must also establish the input's concrete value.
-            check(source.replace(f"ret v== {witness}", "ret == 1i"), 0, *flags)
+            # Type-derived constraints must still refer to the same witness.
+            concrete = source.replace(f"ret v== {witness}", "ret == 1i")
+            for value in ["1i", "{{ 1i }}", "undefined"]:
+                check(concrete.replace("1i", value), 0, *flags)
             check(source.replace("ret := y", "ret := 0i"), 1, *flags,
                   message="Couldn't satisfy postcondition")
         for source in [independent, boolean]:

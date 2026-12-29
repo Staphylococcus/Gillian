@@ -35,6 +35,7 @@ val lvars : t -> Containers.SS.t
 val vars : t -> Containers.SS.t
 val matchables : t -> Containers.SS.t
 val to_list : t -> (Var.t * Type.t) list
+val var_expr : Var.t -> Expr.t
 val to_list_expr : t -> (Expr.t * Type.t) list
 val substitution : t -> SESubst.t -> bool -> t
 val is_well_formed : t -> bool
