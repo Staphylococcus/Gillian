@@ -103,6 +103,19 @@ let get_preds (prog : ('a, 'b) t) : Pred.t list =
 let get_ospecs (prog : ('a, 'b) t) : Spec.t list =
   Hashtbl.fold (fun _ spec ac -> spec :: ac) prog.only_specs []
 
+let validate_predicate_arities (prog : ('a, 'b) t) =
+  (* Preprocessing joins sibling predicates by parameter position. *)
+  Hashtbl.iter
+    (fun name (pred : Pred.t) ->
+      let first = Hashtbl.find prog.preds name in
+      let a = first.pred_num_params and b = pred.pred_num_params in
+      if a <> b then
+        raise
+          (Gillian_result.Exc.compilation_error ?loc:pred.pred_loc
+             (Fmt.str "Incompatible arities for predicate %s: %d and %d" name
+                (min a b) (max a b))))
+    prog.preds
+
 let validate_declarations (prog : ('a, 'b) t) =
   (* Lookup chooses one binding, but iteration visits every binding. A
      procedure's case indices must refer to a single axiom throughout. *)
@@ -115,17 +128,7 @@ let validate_declarations (prog : ('a, 'b) t) =
              ("Duplicate axiomatic specification for " ^ name));
       Hashtbl.add seen name ())
     prog.only_specs;
-  (* Preprocessing joins sibling predicates by parameter position. *)
-  Hashtbl.iter
-    (fun name (pred : Pred.t) ->
-      let first = Hashtbl.find prog.preds name in
-      let a = first.pred_num_params and b = pred.pred_num_params in
-      if a <> b then
-        raise
-          (Gillian_result.Exc.compilation_error ?loc:pred.pred_loc
-             (Fmt.str "Incompatible arities for predicate %s: %d and %d" name
-                (min a b) (max a b))))
-    prog.preds
+  validate_predicate_arities prog
 
 let get_specs ?(prefer_procedure_specs = false) (prog : ('a, 'b) t) : Spec.t list =
   (* A total body proof and its summary must use the same attached contract.

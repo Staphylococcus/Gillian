@@ -1200,6 +1200,9 @@ module Prog : sig
   (** Get all only-specs *)
   val get_ospecs : ('a, 'b) t -> Spec.t list
 
+  (** Check sibling arities before bi-abduction joins predicate definitions. *)
+  val validate_predicate_arities : ('a, 'b) t -> unit
+
   (** Check axiom uniqueness and sibling predicate arities before linking
       verification units or assigning case indices to a direct input. *)
   val validate_declarations : ('a, 'b) t -> unit

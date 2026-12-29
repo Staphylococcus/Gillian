@@ -1014,27 +1014,30 @@ let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog
      verification. Keep definitions unchanged. Parameter type facts added below
      are justified by the same types explicitly added to every definition. *)
   (if !Config.Verification.total then
-     let rec resource_free seen name =
-       if SS.mem name seen then true
-       else
-         match Hashtbl.find_opt preds name with
-         | None -> false
-         | Some pred
-           when pred.Pred.pred_abstract || Option.is_some pred.pred_guard ->
-             false
-         | Some pred ->
-             let seen = SS.add name seen in
-             List.for_all
-               (fun (_, definition) ->
-                 List.for_all
-                   (function
-                     | Asrt.Emp | Pure _ | Types _ -> true
-                     | CorePred (name, _, _) ->
-                         Option.fold ~none:false ~some:(resource_free seen)
-                           (Asrt.as_user_pred_name name)
-                     | Wand _ -> false)
-                   definition)
-               pred.pred_definitions
+     let resource_free root =
+       (* Type elaboration joins sibling declarations. Check every reachable
+          clause before giving that join (or an alias) permission to duplicate. *)
+       let seen = ref SS.empty in
+       let rec visit name =
+         if SS.mem name !seen then true
+         else (
+           seen := SS.add name !seen;
+           match Hashtbl.find_all preds name with
+           | [] -> false
+           | declarations -> List.for_all check_declaration declarations)
+       and check_declaration (pred : Pred.t) =
+         not pred.pred_abstract
+         && Option.is_none pred.pred_guard
+         && List.for_all
+              (fun (_, definition) -> List.for_all check_atom definition)
+              pred.pred_definitions
+       and check_atom = function
+         | Asrt.Emp | Pure _ | Types _ -> true
+         | CorePred (name, _, _) ->
+             Option.fold ~none:false ~some:visit (Asrt.as_user_pred_name name)
+         | Wand _ -> false
+       in
+       visit root
      in
      Hashtbl.filter_map_inplace
        (fun name (pred : Pred.t) ->
@@ -1042,7 +1045,7 @@ let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog
            {
              pred with
              Pred.pred_facts = [];
-             pred_pure = pred.pred_pure && resource_free SS.empty name;
+             pred_pure = pred.pred_pure && resource_free name;
            })
        preds);
 

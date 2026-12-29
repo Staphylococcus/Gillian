@@ -269,8 +269,10 @@ module Make (Annot : Annot.S) = struct
     (* Check each unit before precedence can hide ambiguous declarations. *)
     let check_unit prog =
       Gillian_result.try_ (fun () ->
-          if Exec_mode.is_verification_exec !Config.current_exec_mode then
-            Prog.validate_declarations prog;
+          (match !Config.current_exec_mode with
+          | Verification -> Prog.validate_declarations prog
+          | BiAbduction -> Prog.validate_predicate_arities prog
+          | Concrete | Symbolic -> ());
           Ok ())
     in
     let rec resolve imports added_imports =

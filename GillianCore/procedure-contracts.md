@@ -56,9 +56,12 @@ during heap reasoning and keep them distinct from source names.
    source declaration once per traversal to handle cycles. Complete these
    checks before joining declarations, dropping facts or expanding calls.
    Keep all clauses in source order from the first file that defines the
-   predicate, giving local definitions precedence. Within each verification
-   unit, [declaration checks](GIL_Syntax/Prog.ml) reject conflicting predicate
-   arities and duplicate axioms before case allocation (compilation error, 2).
+   predicate, giving local definitions precedence. Both verification and
+   bi-abduction (ACT) reject conflicting predicate arities during linking
+   (compilation error, 2). Verification also rejects duplicate axioms before
+   case allocation. In total mode, allow duplication of a `pure` predicate
+   only when every clause of every reachable predicate is resource-free,
+   including sibling declarations reached through an alias.
    Require unique names across each declaration's full
    [parameter list](GIL_Syntax/Pred.ml), including inputs and outputs
    together. Calls may repeat arguments.
