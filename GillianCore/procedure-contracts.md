@@ -48,6 +48,11 @@ during heap reasoning and keep them distinct from source names.
    callable declarations, [checked overlays](../Gillian-JS/lib/Compiler/JS2GIL_ParserAndCompiler.ml)
    and direct verifier inputs. Reject duplicate inputs and reserve `ret` for
    the result. Preserve [raw argument restrictions](GIL_Syntax/Proc.ml).
+   [Procedure input validation](engine/Abstraction/Procedure_inputs.ml) checks
+   PREs before preprocessing and at direct verifier entry. A source error
+   identifies the owning procedure, original zero-based case and offending
+   name. An invalid PRE cannot establish vacuous success. Check missing
+   posts and verifier scope metadata even on unselected contracts.
    Declare each axiomatic specification once per file. Put multiple cases
    under one header. A body can coexist with an axiom. When a body has
    its own contract, total verification uses that contract's cases.

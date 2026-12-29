@@ -100,7 +100,7 @@ CASES = [
     ("split-callee.gil", ["--total"], TOTAL),
     ("failed-split-callee.gil", ["--total"], (124, "has not passed every totality proof case")),
     ("multiple-ranks.gil", ["--total"], (124, "same variant in every specification case")),
-    ("duplicate-params.gil", ["--total"], (124, "duplicate formal parameters")),
+    ("duplicate-params.gil", ["--total"], (1, "count case 0 PRE: duplicate input n")),
     ("nonreturn.gil", ["--total"], (124, "edge outside its body")),
     ("empty-pre.gil", ["--total", "--no-unfold"], (124, "precondition")),
     ("false-post.gil", [], POST),

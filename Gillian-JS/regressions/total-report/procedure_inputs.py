@@ -1,0 +1,212 @@
+"""Procedure input validation checks. Pass the gillian-js executable."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from client import read_report
+
+BINARY = Path(sys.argv[1]).resolve()
+HELPER = ("procedure", "helper", 0)
+CALLER = ("procedure", "caller", 0)
+BAD_INPUT = "helper case 0 PRE: undeclared input x"
+ORDER = "--proof-dependency=caller:helper"
+
+
+def check(source, status, *options, expected=None, message="", imports=None, once=()):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "input.gil").write_text(source)
+        if imports:
+            (root / "helper.gil").write_text(imports)
+        report = root / "report.json"
+        args = [BINARY, "verify", "-a", "input.gil", *options]
+        if expected is not None:
+            args.extend(["--total", "--proof-report", report])
+        result = subprocess.run(args, cwd=root, capture_output=True, text=True, timeout=30)
+        output = result.stdout + result.stderr
+        assert result.returncode == status and message in output, (args, source, output)
+        for diagnostic in once:
+            assert output.count(diagnostic) == 1, (diagnostic, output)
+        if expected is None:
+            return
+        rows = read_report(report, set(expected))
+        assert {k: v["verdict"] for k, v in rows.items()} == expected, rows
+        return rows
+
+
+def rejected(row, reason=BAD_INPUT):
+    diag = row["diagnostic"]
+    assert diag["in_target"] == "helper" and diag["is_preprocessing"], diag
+    assert reason in diag["msg"] and diag["loc"], diag
+
+
+def interfaces(flags):
+    helper = """spec helper() [[ (x == 1i) ]] [[ (ret == 1i) ]] normal
+proc helper() { ret := x; return };
+"""
+    caller = """spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { ret := "helper"(); return };
+"""
+    for source, reason in [
+        (helper.replace("(x == 1i)", "(false) * (x == 1i)"), BAD_INPUT),
+        (helper.replace("(x == 1i)", "types(x : Int)"), BAD_INPUT),
+        (helper.replace("(x == 1i)", "(ret == 1i)"), "undeclared input ret"),
+        (helper.replace("(x == 1i)", "(#v == _$l_obj)"), "explicit abstract location _$l_obj"),
+        (helper.replace("spec helper()", "spec helper(x)"), "ordered formals differ"),
+        (helper.replace("helper()", "helper(x, x)"), "duplicate input x"),
+        (helper.replace("helper()", "helper(ret)"), "reserved input ret"),
+        ("pred P(): (x == 1i); pred Q(x): P();\n" + helper.replace("(x == 1i)", "Q(1i)"),
+         "predicate P: undeclared input x"),
+        ("pred P(): emp; facts: (x == 1i);\n" + helper.replace("(x == 1i)", "P()"),
+         "predicate P: undeclared input x"),
+        ("pred P(x; x): (x == 1i);\n" + helper.replace("(x == 1i)", "P(0i; 1i)"),
+         "predicate P: duplicate parameter x"),
+    ]:
+        check(source, 1, *flags, message=reason)
+        rejected(check(source, 1, *flags, expected={HELPER: "unproved"})[HELPER], reason)
+
+    for head, why in [("caller()", "contract name differs: caller"),
+                      ("helper(y, x)", "ordered formals differ")]:
+        wrong = helper.replace("spec helper()", "spec " + head).replace("(x == 1i)", "emp")
+        if "y, x" in head:
+            wrong = wrong.replace("proc helper()", "proc helper(x, y)")
+        check(wrong, 1, *flags, message=why)
+        rejected(check(wrong, 1, *flags, expected={HELPER: "unproved"})[HELPER], why)
+
+    imported = 'import verify "helper.gil";\n' + caller
+    rows = check(imported, 124, *flags, ORDER, imports=helper,
+                 expected={HELPER: "unproved", CALLER: "unknown"})
+    rejected(rows[HELPER])
+    assert rows[HELPER]["diagnostic"]["loc"]["loc_source"].endswith("helper.gil")
+    check(imported.replace("import verify", "import"), 1, *flags, "--proc=caller",
+          imports=helper, message="Undefined variable: x")
+
+    # An unselected invalid PRE cannot prevent an independent proof.
+    independent = caller.replace('ret := "helper"()', 'ret := 1i')
+    check(helper + independent, 0, *flags, "--proc=caller")
+    check(helper + independent, 0, *flags, "--proc=caller", expected={CALLER: "proved"})
+
+    raw = """spec helper() raw_args("extra")
+[[ (extra == #n) * types(#n : Int) ]] [[ (ret == {{ #n }}) ]] normal
+proc helper() { ret := args; return };
+spec caller() [[ emp ]] [[ (ret == {{ 1i }}) ]] normal
+proc caller() { ret := "helper"(1i); return };
+"""
+    check(raw, 0, *flags, ORDER, expected={HELPER: "proved", CALLER: "proved"})
+    for slot, reason in [('ret', 'reserved input ret'), ('extra", "extra', 'duplicate input extra')]:
+        bad = raw.split("spec caller")[0].replace('raw_args("extra")', f'raw_args("{slot}")')
+        rejected(check(bad, 1, *flags, expected={HELPER: "unproved"})[HELPER], reason)
+    bad = raw.split("spec caller")[0].replace("ret := args", "ret := extra")
+    rejected(check(bad, 1, *flags, expected={HELPER: "unproved"})[HELPER],
+             "surplus input occurs in body")
+
+
+def imported_predicates(flags):
+    source = """import verify "helper.gil";
+spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { ret := 1i; return };
+"""
+    helper = """spec helper() [[ P() ]] [[ (ret == 1i) ]] normal
+proc helper() { ret := 1i; return };
+"""
+    reason = "predicate P: undeclared input x"
+    for clauses in ["pred P(): emp; pred P(): (x == 1i);",
+                    "pred P(): (x == 1i); pred P(): emp;"]:
+        unit = clauses + "\n" + helper
+        rows = check(source, 1, *flags, imports=unit,
+                     expected={HELPER: "unproved", CALLER: "proved"})
+        rejected(rows[HELPER], reason)
+        check(source, 1, *flags, imports=unit, message=reason)
+        check(source + "pred P(): emp;", 0, *flags, imports=unit,
+              expected={HELPER: "proved", CALLER: "proved"})
+
+def unselected_metadata(flags):
+    # Discarding an unusable summary must preserve structural diagnostics.
+    for post, reason in [
+        ("[[ ]]", "Specification without post-condition for function helper"),
+        ("[[ (ret == 1i) ]] verify_scope(tmp; {{ #w }})", "orphan target witness"),
+    ]:
+        source = f"""spec helper() [[ (x == 1i) ]] {post} normal
+proc helper() {{ ret := 1i; return }};
+spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() {{ ret := 1i; return }};
+"""
+        for mode in [[], ["--total"]]:
+            check(source, 1, *flags, *mode, "--proc=caller", message=reason)
+
+
+def overlay(flags):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "input.js").write_text(
+            '"use strict";\n/** @id helper */\nfunction helper() { return 1; }')
+        (root / "contract.gil").write_text("""spec helper(x__scope, x__this)
+[[ (x == 1i) ]] [[ (ret == 1i) ]] variant(1i) normal
+proc helper(x__scope, x__this) { return };
+""")
+        runtime = Path(__file__).resolve().parents[2] / "runtime" / "JSLogic"
+        report = root / "overlay.json"
+        args = [BINARY, "verify", "-R", runtime, "--proc=helper", "--total",
+                "--checked-spec-overlay=contract.gil", "--proof-report", report,
+                *flags, "input.js"]
+        result = subprocess.run(args, cwd=root, capture_output=True, timeout=45)
+        assert result.returncode == 1, (result.stdout, result.stderr)
+        row = read_report(report, {HELPER})[HELPER]
+        assert row["verdict"] == "unproved", row
+        rejected(row)
+        assert row["diagnostic"]["loc"]["loc_source"].endswith("contract.gil")
+
+
+def scopes(flags):
+    def contract(pre):
+        return f"""spec helper(x) [[ {pre} ]] [[ (ret == x) ]] normal
+proc helper(x) {{ ret := x; return }};
+"""
+
+    def invalid(source, reason):
+        check(source, 1, *flags, message=reason)
+        row = check(source, 1, *flags, expected={HELPER: "unproved"})[HELPER]
+        rejected(row, "helper case 0 PRE: " + reason)
+
+    for loc in ["_$l_obj", "_$l_#obj"]:
+        invalid(contract("(false) * ({{ " + loc + " }} == #xs)"),
+                "explicit abstract location " + loc)
+    for value in ["$lobj", "#loc_0"]:
+        source = contract(f"(x == {value})")
+        check(source, 0, *flags)
+        check(source, 0, *flags, expected={HELPER: "proved"})
+
+    for definitions, pre in [
+        ("pred P(): emp; guard: (x == 1i);", "P()"),
+        ("pred P(): (x == 1i); pred Q(): emp;", "P() -* Q()"),
+        ("pred P(): (x == 1i); pred Q(): emp;", "Q() -* P()"),
+        ("pred P(): Q(), (x == 1i); pred Q(): P();", "Q()"),
+        ("pred P(): Q(x); pred Q(y): emp;", "P()"),
+    ]:
+        invalid(definitions + "\n" + contract(pre), "predicate P: undeclared input x")
+    invalid("pred P(y): emp;\n" + contract("P(z)"), "undeclared input z")
+    # Each referring case owns its diagnostic, even for the same predicate.
+    source = """pred P(): (x == 0i);
+spec helper(x) [[ P() ]] [[ (ret == x) ]] normal;
+[[ (false) * P() ]] [[ (ret == x) ]] normal
+proc helper(x) { ret := x; return };
+"""
+    second = ("procedure", "helper", 1)
+    rows = check(source, 1, *flags, expected={HELPER: "unproved", second: "unproved"})
+    for key in [HELPER, second]:
+        rejected(rows[key], f"helper case {key[2]} PRE: predicate P: undeclared input x")
+
+    legal = "pred P(a,b): (a == b);\n" + contract("P(x,x)")
+    check(legal, 0, *flags)
+    check(legal, 0, *flags, expected={HELPER: "proved"})
+
+
+if __name__ == "__main__":
+    for flags in [[], ["--no-unfold"]]:
+        interfaces(flags)
+        scopes(flags)
+        imported_predicates(flags)
+        unselected_metadata(flags)
+        overlay(flags)
+    print("Procedure input controls passed")

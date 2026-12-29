@@ -76,7 +76,11 @@ reuse of partial-correctness results. `--total` does not change the default mode
 Contradictory procedure postconditions now survive preprocessing as false proof
 obligations, producing analysis failures instead of an internal exception.
 
-Run all 83 positive, negative and partial-correctness controls:
+The verifier rejects duplicate formals in `duplicate-params.gil` at entry
+before checking the recursive rank. The [procedure input controls](../total-report/procedure_inputs.py)
+also check the owner, original case index and source location.
+
+Run the positive, negative and partial-correctness controls with
 
 ```sh
 GILLIAN_JS=gillian-js python3 Gillian-JS/regressions/procedure-totality/run.py
