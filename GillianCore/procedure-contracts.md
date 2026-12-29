@@ -5,17 +5,18 @@ the public precondition (PRE) and public postcondition (POST). Check private
 observations against the actual exit store. Only logical witnesses can acquire
 existential values during contract matching.
 
-This is the target behavior. At `f7e67665` the fork still accepts the false
-proofs below. ROA-6836 covers entry validation, ROA-6837 covers final matching
-and summary agreement, and ROA-6839 covers scope preservation.
+This is the target behavior. At `f7e67665` the fork still accepts false
+proofs. ROA-6836 covers entry validation and call arity. ROA-6837 covers
+final matching, omitted results and summary agreement. ROA-6839 covers
+scope preservation.
 
 ## Binding rules
 
 | Name | PRE | POST at body exit | Caller using the summary |
 | --- | --- | --- | --- |
-| Formal `x` | Actual argument at its declared position | Same entry value, even after `x := …` | Substitute that call's input |
+| Formal `x` | Argument at its position, or `undefined` if missing | Same entry value, even after `x := …` | Substitute that call's input only at matching arity |
 | Surplus `raw_args` slot | Corresponding actual argument | Same entry value | Use the complete argument vector |
-| `ret` | Forbidden | Actual result for this completion | Bind the result in the caller |
+| `ret` | Forbidden | Actual result for this completion | Fresh result constrained only by the public POST |
 | Other bare program name | Forbidden | Forbidden, even if a local exists | Never learn or export it |
 | Logical `#a` free in PRE | Fixed for this case | Same identity through all expansions | Match against this invocation |
 | POST-only `#w` | Absent | Existential, subject to all its constraints | Fresh per invocation, never caller-selected |
@@ -49,11 +50,30 @@ that lookup.
    targets in every original POST. Preserve private equalities for surviving
    alternatives even if simplification erases a witness. Zero alternatives
    still mean false. Keep these rules local to procedure contracts.
-4. **Reuse only public facts.** [Direct calls and Apply](engine/general_semantics/general/g_interpreter.ml)
-   resolve the target and actual arguments. Body execution binds executable
-   formals and keeps the original argument vector. [Summary matching](engine/Abstraction/PState.ml)
-   binds the same inputs, checks PRE and produces only public POST. Reject
-   output bindings via `use_subst`. Never reuse an invalid summary.
+4. **Reuse only public facts.** Apply the following rules to direct calls
+   and `Apply` in both modes. Reject output bindings via `use_subst`.
+
+### Argument count and result at a call
+
+[Body execution](engine/general_semantics/general/g_interpreter.ml) binds
+missing formals to `undefined` and gives extra arguments no formal slots.
+The `args` command sees the original vector, including extras and excluding
+padding. Before padding or truncation, compare its length with
+`Spec.summary_arity` (the full `raw_args` vector when present). Require an
+exact match for **every** summary, including partial proofs and recursive
+uses. On mismatch, execute the body with the original vector if the mode's
+existing rules permit it. Otherwise report unsupported. Never widen a
+summary's domain by adapting the argument list.
+
+[Summary matching](engine/Abstraction/PState.ml) checks PRE against these
+inputs. For each feasible completion, give the caller a fresh symbolic
+result shared by all occurrences of `ret` in that POST alternative. The
+caller must establish its claim for **every** result the public facts allow.
+If POST omits `ret`, it supplies no result constraint. Never default to
+`undefined`, reuse the destination's prior value or let the caller pick a
+convenient witness. If the verifier cannot represent this result, decline
+summary reuse and execute the body when permitted, else report unsupported.
+The body must still produce an actual result.
 
 ## Outcomes and controls
 
@@ -64,17 +84,24 @@ source location when available. Exit codes below describe isolated runs.
 | Condition | Partial and total CLI | Total report when requested |
 | --- | --- | --- |
 | Malformed syntax or structurally invalid metadata that prevents loading | Compilation error, 2 | No usable report |
-| Identifiable case with an illegal PRE or POST name | Reject during preprocessing, 1 | `unproved` with `is_preprocessing: true` |
+| Selected case under verification with an illegal PRE or POST name | Reject during preprocessing, 1 | `unproved` with `is_preprocessing: true` |
 | Valid obligation outside supported semantics | Explain limitation, 124 | `unknown` with reason |
 | False claim or missing required exit value | Analysis failure, 1 | `unproved` with diagnostic |
 | Valid successful check | Success, 0 | `proved` |
 
-For case-level outcomes complete the report with one row per requested case.
-A dependent total caller lacking a usable summary gets `unknown` unless it
-has an independent failure or can execute the body. Mixed runs retain the
-existing aggregate exit policy. Reject incomplete reports. Only a valid
-infeasible PRE can justify `vacuously_proved`. An internal error (125) fails
-the regression.
+Validate names even outside the [requested cases](engine/Abstraction/Total_cases.ml).
+An illegal name in any case disqualifies the whole procedure's summary.
+Keep its executable body available. An unselected case has no report row
+and its name error alone does not fail the run. Requested cases that the
+verifier skips or trusts retain their single `unknown` row. Never overwrite
+that row or use an invalid contract as an assumption. Errors that prevent
+linking still abort the run.
+
+Complete the report with one row per requested case. A caller that needs
+an unavailable summary gets `unknown` unless it has an independent failure
+or executes the body. Mixed runs retain the existing aggregate exit policy.
+Reject incomplete reports. Only a valid infeasible PRE can justify
+`vacuously_proved`. An internal error (125) fails the regression.
 
 ### Regression cases
 
@@ -83,10 +110,25 @@ independently, including direct calls and literal `Apply`. Use
 `--proof-dependency=caller:helper` in total mode to isolate binding from
 proof order. Compare with `--total --closed-entry --proc=caller`.
 
-- **Invented input.** A parameterless helper with PRE `x == 1i` and body
-  `ret := x` must fail validation even under a contradictory PRE. An inlined
-  read without that contract fails on undefined `x`. Declare `x` as a formal
-  and promise `ret == 1i`. Passing `1i` proves that result. Passing `0i` fails.
+- **Invented input.** Keep the invalid PRE `x == 1i` on a parameterless
+  helper returning `x` and promising `ret == 1i`. Let the caller claim the
+  same result. Checking the helper alone fails preprocessing (exit 1), even
+  if PRE also contains false. Request both in total summary mode and expect
+  helper `unproved`, caller `unknown` and exit 124. With closed entry on the
+  caller alone, ignore the invalid contract and execute the helper. Expect
+  only caller `unproved` for `Undefined variable: x`, exit 1. Both reports
+  must be complete. Declare `x` as a formal instead. Passing `1i` proves
+  the result and passing `0i` fails.
+- **Omitted result.** A helper with PRE and POST `emp` returns `1i`.
+  Summary reuse cannot prove a caller's claim of `undefined` or even `1i`.
+  Executing the body proves only the latter. An explicit `ret == undefined`
+  with a matching body must support that caller claim.
+- **Argument count.** Have the helper return `args`. For zero formals use
+  POST `ret == {{ }}`. For one formal `x` use `ret == {{ x }}`. Calling the
+  first with `1i` returns `{{ 1i }}`. Calling the second with no arguments
+  returns `{{ }}`. Reject summary reuse in both cases. Inlining must refute
+  `{{ }}` and `{{ undefined }}`, respectively. Explicitly passing
+  `undefined` to the one-parameter helper must give `{{ undefined }}`.
 - **Invented final value.** After `x := 0i; ret := x` in a parameterless
   procedure, reject the bare claim `x == 1i`. An explicit final observation
   must prove `#w == 0i` and reject `#w == 1i`. Reject JavaScript
@@ -112,13 +154,16 @@ to `ret == 0i` and the caller must fail for a claim of `1i` and pass for
 ## Compatibility
 
 The binding rules apply to partial and total proofs. Upstream partial
-verification also accepted the first two audit examples. The fork adds
+verification also accepted the invented input and invented final value
+examples. The fork adds
 [closed entry](../Gillian-JS/regressions/closed-entry/README.md)
 (execute helpers, never publish the entry as a summary), total proof ordering,
-exact summary arity, rank checks and v1 reports. Keep `raw_args` restricted
+rank checks and v1 reports. This decision extends the total summary arity
+check to partial verification. Keep `raw_args` restricted
 to total non-entry helpers with the formal prefix and proof-only surplus
 slots. Final-local options require a fresh total run.
 
 Recheck existing proofs and dependent callers before reuse, including
-POSTs that mention reassigned formals. To preserve an intended final-value
+calls with mismatched arity and POSTs that omit `ret` or mention
+reassigned formals. To preserve an intended final-value
 claim, use an explicit observation. A bare formal would check the input.
