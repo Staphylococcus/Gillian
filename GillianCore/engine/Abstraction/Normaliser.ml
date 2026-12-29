@@ -887,6 +887,7 @@ module Make (SPState : PState.S) = struct
 
   (** Given an assertion creates a symbolic state and a substitution *)
   let normalise_assertion
+      ?(kind = Total_cases.Procedure)
       ?(inputs = SS.empty)
       ?(on_infeasible = fun _ -> ())
       ?(on_loss = fun _ -> ())
@@ -894,13 +895,13 @@ module Make (SPState : PState.S) = struct
       ~(init_data : SPState.init_data)
       ?(pvars : SS.t option)
       (a : Asrt.t) : ((SPState.t * SESubst.t) list, string) result =
-    (* A supplied store domain is a boundary, including for direct users of
-       the normaliser. Check before reduction can discard a tautology or a
-       lifted equality can introduce an extra store slot. *)
+    (* Procedure parameters bound the entry store. Lemma parameters only
+       seed it. Rejecting a lemma-local name here could discard just the
+       expansion that mentions it and leave an incomplete proof. *)
     let open Syntaxes.Result in
     let* () =
-      match pvars with
-      | Some allowed when Exec_mode.is_verification_exec !Config.current_exec_mode ->
+      match kind, pvars with
+      | Procedure, Some allowed when Exec_mode.is_verification_exec !Config.current_exec_mode ->
           (match SS.min_elt_opt (SS.diff (Asrt.pvars a) allowed) with
           | None -> Ok ()
           | Some x -> Error ("Undeclared input " ^ x))

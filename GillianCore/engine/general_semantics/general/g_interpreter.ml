@@ -890,6 +890,9 @@ struct
             match (proc, spec) with
             | Some proc, _ -> Proc.get_params proc
             | None, Some spec -> Spec.get_params spec.data
+            | None, None when Hashtbl.mem prog.prog.only_specs pid ->
+                raise (Gillian_result.Exc.Gillian_error (OperationError
+                  (pid ^ " has no usable summary or procedure body.")))
             | _ ->
                 raise
                   (Interpreter_error
@@ -1056,12 +1059,16 @@ struct
 
         let f x pid v_args j subst eval_state =
           let { prog; cs; state; _ } = eval_state in
+          (* Consume the directive on this call, even when validation
+             removed its summary or the body makes another call. *)
+          let force_body = !symb_exec_next in
+          symb_exec_next := false;
           let pid = get_pid_or_error pid state in
 
           let spec, params = get_spec_and_params prog pid state in
           let caller = Call_stack.get_cur_proc_id cs in
           let () = Call_graph.add_proc_call call_graph caller pid in
-          if not !symb_exec_next then
+          if not force_body then
             Option.iter (fun s -> check_partial_arity pid s v_args) spec;
           let args = build_args v_args params in
           let inline = ref false in
@@ -1181,25 +1188,21 @@ struct
             if !inline then symb_exec_proc ()
             else
               match spec with
-              | Some spec -> (
-                  (* Fmt.pr "Calling %s WITH SPEC\n" pid; *)
-                  match !symb_exec_next with
-                  | true ->
-                      symb_exec_next := false;
-                      symb_exec_proc ()
-                  | false ->
-                      let args = match spec.data.spec_raw_args with
-                        | None -> args
-                        | Some _ ->
-                            if Option.is_none prog.totality then
-                              Totality.unsupported "raw argument summaries require total verification.";
-                            v_args in
-                      (match prog.totality with
-                      | Some ctx when ctx.name = pid ->
-                          Total_cases.use_induction prog.current_check
-                      | _ -> ());
-                      exec_with_spec spec x j args pid subst symb_exec_proc
-                        eval_state)
+              | Some _ when force_body -> symb_exec_proc ()
+              | Some spec ->
+                  let args =
+                    match spec.data.spec_raw_args with
+                    | None -> args
+                    | Some _ ->
+                        if Option.is_none prog.totality then
+                          Totality.unsupported "raw argument summaries require total verification.";
+                        v_args
+                  in
+                  (match prog.totality with
+                  | Some ctx when ctx.name = pid ->
+                      Total_cases.use_induction prog.current_check
+                  | _ -> ());
+                  exec_with_spec spec x j args pid subst symb_exec_proc eval_state
               | None ->
                   (* Fmt.pr "Calling %s WITHOUT SPEC\n" pid; *)
                   if Hashtbl.mem eval_state.prog.prog.bi_specs pid then

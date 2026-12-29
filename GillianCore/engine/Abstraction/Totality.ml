@@ -889,6 +889,7 @@ let check_logic cmd =
 
 let order_procs
     ?(rejected = fun _ -> false)
+    ?(invalid_summary = fun _ -> false)
     ~is_action_total
     ~set_loop_info
     (prog : ('a, int) Prog.t)
@@ -921,7 +922,9 @@ let order_procs
             | Some p -> p
             | None -> unsupported (callee ^ " has no body.")
           in
-          if rejected callee then ()
+          (* A single invalid case disables summary use, but valid siblings
+             still need their own checks and a place in proof order. *)
+          if invalid_summary callee then ()
           else if SS.mem callee selected then (
             Proc.validate_raw_args ~macros:prog.macros target;
             let target_spec = match target.proc_spec with Some s -> s

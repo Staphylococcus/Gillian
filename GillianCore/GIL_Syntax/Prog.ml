@@ -107,7 +107,8 @@ let get_specs ?(prefer_procedure_specs = false) (prog : ('a, 'b) t) : Spec.t lis
   (* A total body proof and its summary must use the same attached contract.
      Legacy axiomatic fallbacks remain available only without a body contract;
      choosing an unchecked body here never grants it totality admission. *)
-  let fallback = get_ospecs prog in
+  (* A declaration without usable cases resolves a name but offers no summary. *)
+  let fallback = List.filter (fun (s : Spec.t) -> s.spec_sspecs <> []) (get_ospecs prog) in
   let fallback =
     if not prefer_procedure_specs then fallback
     else List.filter (fun (spec : Spec.t) ->

@@ -499,7 +499,7 @@ struct
     let infeasible = ref None in
     let normalized =
       preparing cases kind name id (snd pre) (fun () ->
-          Normaliser.normalise_assertion ~inputs ~init_data ~pred_defs:preds
+          Normaliser.normalise_assertion ~kind ~inputs ~init_data ~pred_defs:preds
             ~on_infeasible:(fun reason -> infeasible := Some reason)
             ~on_loss:(Total_cases.preparation_error cases kind name id)
             ~pvars:(SS.of_list params) (fst pre))
@@ -1368,8 +1368,8 @@ struct
           let without_tests names tests =
             List.fold_left (fun names test -> SS.remove test.name names) names tests
           in
-          Option.map (fun inventory ->
-              (SS.union (SS.filter (Total_cases.invalid_summary inventory) pnames_to_verify)
+          Option.map (fun _ ->
+              (SS.union (SS.filter (Total_cases.invalid_summary cases) pnames_to_verify)
                  (without_tests pnames_to_verify tests),
                without_tests lnames_to_verify tests')) cases
         in
@@ -1448,6 +1448,7 @@ struct
       if !Config.Verification.total then
         Some
           (Totality.order_procs ~rejected:(Total_cases.blocked_inputs cases)
+             ~invalid_summary:(Total_cases.invalid_summary cases)
              ~is_action_total:SState.is_action_total
              ~set_loop_info:PC.Annot.set_loop_info prog pnames_to_verify)
       else None

@@ -876,7 +876,10 @@ let unfold_specs
 
   Hashtbl.iter
     (fun name (spec : Spec.t) ->
-      let spec' = unfold_spec ?cases ~emit_provenance:(emit_provenance spec.spec_name) preds rec_info spec in
+      let spec' =
+        if spec.spec_sspecs = [] then spec
+        else unfold_spec ?cases ~emit_provenance:(emit_provenance spec.spec_name) preds rec_info spec
+      in
       Hashtbl.replace copy_specs name spec')
     specs;
 

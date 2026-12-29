@@ -110,10 +110,14 @@ let validate ?cases (prog : ('a, int) Prog.t) =
   else
     let procs = Hashtbl.copy prog.procs
     and only_specs = Hashtbl.copy prog.only_specs in
-    (* A bad axiom must not hide a checked body of the same name. *)
+    (* Where a body exists it still resolves the name. Otherwise retain just
+       the declaration so a call can distinguish unavailable from unknown. *)
     Hashtbl.filter_map_inplace
-      (fun name spec ->
-        if SS.mem name !bodies || SS.mem name !axioms then None else Some spec)
+      (fun name (spec : Spec.t) ->
+        if SS.mem name !bodies || SS.mem name !axioms then
+          if Hashtbl.mem procs name then None
+          else Some { spec with spec_sspecs = [] }
+        else Some spec)
       only_specs;
     SS.iter
       (fun name ->

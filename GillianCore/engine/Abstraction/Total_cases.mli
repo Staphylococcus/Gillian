@@ -107,5 +107,5 @@ val reject_input : t option -> string -> int -> Location.t option -> string -> u
 val rejected_input : t option -> string -> int -> bool
 (** One invalid case prevents summary reuse. Independent checked siblings
     still run unless the entire procedure lacks admissible tests. *)
-val invalid_summary : t -> string -> bool
+val invalid_summary : t option -> string -> bool
 val blocked_inputs : t option -> string -> bool

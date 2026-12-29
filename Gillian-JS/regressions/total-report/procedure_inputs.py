@@ -153,6 +153,53 @@ proc caller() { ret := "helper"(1i); return };
     check(raw, 0, *flags, ORDER, expected={HELPER: "proved", CALLER: "proved"})
 
 
+def lemma_scope(flags):
+    # Only the second expansion mentions x. Dropping it proves a false lemma.
+    lemma = """pure pred P(a,b): (a == 0i), (a == 1i) * (b == 1i);
+lemma Test(n) [[ P(#n,x) ]] [[ (#n == 0i) ]] [* *]"""
+    if not flags:
+        check(lemma, 1, "--lemma=Test", message="Obtained 2 symbolic tests")
+    # A folded call needs an output position to bind the local x.
+    output = lemma.replace("a,b", "a;b").replace("#n,x", "#n;x")
+    check(output, 1, *flags, "--lemma=Test", message="Couldn't satisfy postcondition")
+    check(output.replace("(#n == 0i)", "emp"), 0, *flags,
+          "--lemma=Test", message="All specs succeeded")
+    check("lemma Test() [[ (x == 1i) ]] [[ emp ]] [* *]", 0, *flags,
+          "--lemma=Test", message="All specs succeeded")
+
+
+def unavailable_calls(flags, call):
+    bad = 'spec helper() [[ (x == 1i) ]] [[ (ret == 1i) ]] normal\n'
+    caller = """spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { COMMAND; return };
+"""
+    # A rejected declaration still identifies a known procedure.
+    check("axiomatic " + bad + caller.replace("COMMAND", call), 124, *flags,
+          "--proc=caller", message="helper has no usable summary")
+    if call.startswith("par"):
+        return
+    helper = bad + 'proc helper() { ret := 1i; return };\n'
+    good = 'axiomatic spec good() [[ emp ]] [[ (ret == 1i) ]] normal\n'
+    # Consume symb_exec on helper, even when only its body remains.
+    commands = "symb_exec; " + call.replace("ret :=", "tmp :=") + '; ret := "good"()'
+    check(good + helper + caller.replace("COMMAND", commands), 0, *flags,
+          "--proc=caller", message="All specs succeeded")
+
+
+def mixed_arity(flags, call):
+    source = """spec helper() [[ emp ]] [[ (ret == 1i) ]] normal;
+[[ (x == 1i) ]] [[ (ret == 1i) ]] normal
+proc helper() { ret := 1i; return };
+spec caller() [[ emp ]] [[ (ret == 1i) ]] normal
+proc caller() { ret := CALL; return };
+"""
+    second = ("procedure", "helper", 1)
+    rows = check(source.replace("CALL", call), 124, *flags, ORDER,
+                 expected={HELPER: "proved", second: "unproved", CALLER: "unknown"})
+    rejected(rows[second], "helper case 1 PRE: undeclared input x")
+    assert "helper has not passed" in rows[CALLER]["reason"]
+
+
 def arity(flags):
     for formal, args, result in [("", "1i", ""), ("x", "", "undefined")]:
         helper = f"""spec helper({formal}) [[ emp ]] [[ (ret == {{{{ {formal} }}}}) ]] normal
@@ -204,6 +251,11 @@ for flags in [[], ["--no-unfold"]]:
     for apply, arg in product([False, True], ["", "1i", "0i"]):
         calls(flags, apply, arg)
     interfaces(flags)
+    lemma_scope(flags)
+    for call in ['ret := "helper"()', 'ret := apply({{ "helper" }})', 'par [ret := "helper"()]']:
+        unavailable_calls(flags, call)
+    for call in ['"helper"(1i)', 'apply({{ "helper", 1i }})']:
+        mixed_arity(flags, call)
     arity(flags)
     overlay(flags)
 print("Procedure input controls passed")

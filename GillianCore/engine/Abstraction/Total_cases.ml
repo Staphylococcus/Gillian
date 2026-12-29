@@ -436,9 +436,10 @@ let rejected_input cases name index =
   | None -> false
   | Some t -> Option.is_some t.expanded.(index).slot.input_error
 
-let invalid_summary t name =
-  let target = Hashtbl.find t.targets (Procedure, name) in
-  Array.exists (fun s -> Option.is_some s.input_error) target.original
+let invalid_summary cases name =
+  match procedure_target cases name with
+  | None -> false
+  | Some t -> Array.exists (fun s -> Option.is_some s.input_error) t.original
 
 let blocked_inputs cases name =
   match procedure_target cases name with
