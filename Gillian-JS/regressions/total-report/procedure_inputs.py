@@ -299,9 +299,11 @@ proc answer(y) { ret := y; return };"""
 spec answer(y) [[ Ignore(y;#b) ]] [[ (#b == true) * (#b == (ret == 0i)) ]] normal
 proc answer(y) { ret := 0i; return };"""
     for flags in [[], ["--no-unfold"]]:
-        for witness in ["#lvar_0", "#w"]:
+        for witness in ["#lvar_0", "#loc_0", "#w"]:
             source = constrained.replace("#lvar_0", witness)
             check(source, 0, *flags)
+            # Returning y must also establish the input's concrete value.
+            check(source.replace(f"ret v== {witness}", "ret == 1i"), 0, *flags)
             check(source.replace("ret := y", "ret := 0i"), 1, *flags,
                   message="Couldn't satisfy postcondition")
         for source in [independent, boolean]:

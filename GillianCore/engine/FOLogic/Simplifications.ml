@@ -1116,14 +1116,13 @@ let simplify_pfs_and_gamma
           SESubst.iter result (fun v le ->
               match v with
               | LVar v ->
+                  (* A source LVar can be named #loc_0. Only the ALoc
+                     constructor denotes an abstract location. *)
                   if
                     (not (SS.mem v !vars_to_kill))
                     && (save_all
                        || (kill_new_lvars && SS.mem v vars_to_save)
                        || ((not kill_new_lvars) && vars_to_save <> SS.empty))
-                    (* In total proofs the constructor identifies a logical
-                       variable even when its spelling starts with #loc_. *)
-                    && (!Config.Verification.total || not (Names.is_aloc_name v))
                   then PFS.extend lpfs (BinOp (LVar v, ValueEqual, le))
               | _ -> ()));
 
