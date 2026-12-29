@@ -66,13 +66,14 @@ let untyped_equality () =
     "numeric equality is not reflexive" true
     (Smt.is_sat fs (Gamma.as_hashtbl (gamma ())))
 
-let symbolic_remainder () =
+let with_total f =
   let total = Gillian.Utils.Config.Verification.total in
   let saved = !total in
   total := true;
-  Fun.protect
-    ~finally:(fun () -> total := saved)
-    (fun () ->
+  Fun.protect ~finally:(fun () -> total := saved) f
+
+let symbolic_remainder () =
+  with_total (fun () ->
       let rem = bin FMod x y in
       let same = bin ValueEqual in
       check_sat "x % 1 === 0 iff x is a finite integer" false
@@ -115,6 +116,109 @@ let symbolic_remainder () =
         (same rem (n 0.) :: safe);
       check_sat "remainder need not take the divisor's sign" true
         [ same x (n (-7.)); same y (n 4.); bin FLessThan rem (n 0.) ])
+
+let remainder_witness () =
+  with_total (fun () ->
+      let types = Gamma.as_hashtbl (gamma ()) in
+      let role name =
+        Hashtbl.add types name Type.NumberType;
+        Expr.LVar name
+      in
+      let a = role "#a" and b = role "#b" and c = role "#c" in
+      let bindings () =
+        List.sort compare (List.of_seq (Hashtbl.to_seq types))
+      in
+      let before = bindings () in
+      let rem = bin FMod x y in
+      let facts lower upper divisor extra =
+        Expr.Set.of_list
+          ([
+             Expr.UnOp (IsInt, x);
+             Expr.UnOp (IsInt, y);
+             bin FLessThanEqual (n lower) x;
+             bin FLessThan x (n upper);
+             bin FLessThanEqual (n divisor) y;
+             bin FLessThan y (n (divisor +. 1.));
+             neg (bin FLessThanEqual (n 0.) rem);
+           ]
+          @ extra)
+      in
+      let check label expected f =
+        let result, trace = Smt.trace_command_replies f in
+        let replies =
+          List.filter_map
+            (fun (command, reply) ->
+              if command = Smt.primary_check_command then
+                Some (Sexplib.Sexp.to_string_mach reply)
+              else None)
+            trace
+        in
+        Alcotest.(check (list string)) label expected replies;
+        Alcotest.(check bool) "unchanged types" true (before = bindings ());
+        result
+      in
+      let seed label expected fs =
+        check label expected (fun () -> Smt.seeded_model fs types)
+      in
+      let witness dividend divisor = function
+        | None -> Alcotest.fail "missing full-query remainder witness"
+        | Some model ->
+            let values = Hashtbl.create 2 in
+            Smt.lift_model model types (Hashtbl.replace values)
+              (Expr.Set.of_list [ x; y ]);
+            List.iter
+              (fun (name, value) ->
+                Alcotest.(check bool)
+                  name true
+                  (Expr.equal (Hashtbl.find values name) (n value)))
+              [ ("#numeric_x", dividend); ("#numeric_y", divisor) ]
+      in
+      let fs = facts (-8.) 0. 2. [] in
+      let hits = [ "unsat"; "sat" ] in
+      witness (-7.) 2. (seed "adjacent dividend" hits fs);
+      witness (-11.) (-3.)
+        (seed "negative divisor" hits (facts (-12.) 0. (-3.) []));
+      (* The fold visits a <= x before b <= a and c <= b. A later pass
+         raises existing guesses without changing the number of bindings. *)
+      let le = bin FLessThanEqual in
+      let chain =
+        facts (-14.) 0. (-3.)
+          [
+            le (n (-14.)) a;
+            le (n (-14.)) b;
+            le (n (-12.)) c;
+            le a x;
+            le b a;
+            le c b;
+          ]
+      in
+      witness (-11.) (-3.) (seed "propagate until guesses stabilize" hits chain);
+      witness (-7.) 2.
+        (check "optional guesses did not cache a decision" hits (fun () ->
+             Smt.check_sat fs types));
+      witness (-7.) 2.
+        (check "cached full witness" [] (fun () -> Smt.check_sat fs types));
+      let misses label expected fs =
+        Alcotest.(check bool)
+          label true
+          (Option.is_none (seed label expected fs))
+      in
+      let exact = facts (-8.) (-7.) 2. [] in
+      misses "adjacent outside bounds" [ "unsat" ] exact;
+      Alcotest.(check bool)
+        "negative zero satisfies the claim" false (Smt.is_sat exact types);
+      misses "pinned dividend" [ "unsat" ]
+        (facts (-8.) 0. 2. [ bin ValueEqual x (n (-8.)) ]);
+      misses "unsafe dividend" [ "unsat" ] (facts (-9007199254740992.) 0. 2. []);
+      misses "nonmultiple" [ "unsat" ]
+        (facts (-7.) 0. 2. [ neg (eq x (n (-7.))) ]);
+      (* The extra fact rejects both guesses, but -5 is a valid witness. *)
+      let other =
+        facts (-8.) 0. 2. [ eq (Expr.UnOp (FUnaryMinus, x)) (n 5.) ]
+      in
+      witness (-5.) 2.
+        (check "full fallback after two misses" [ "unsat"; "unsat"; "sat" ]
+           (fun () -> Smt.check_sat other types)))
 
 (* Check the native definition even when Z3 can prove a case by simplifying
    the bindings. Only non-power-of-two literal divisors need fp.sub. *)
@@ -1145,4 +1249,5 @@ let tests =
     ("symbolic Number remainder", `Quick, symbolic_remainder);
     ("JavaScript remainder differential", `Quick, remainder_vectors);
     ("Number remainder dispatch", `Quick, remainder_dispatch);
+    ("Integer remainder witness", `Quick, remainder_witness);
   ]

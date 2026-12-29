@@ -170,9 +170,52 @@ With a 100 ms SMT budget, the required `fraction` query timed out.
 Gillian returned exit 124 and verdict `unknown`, as in the earlier
 `integerTest` timeout control.
 
-Counterexample search for `x % y >= 0` with integer
-`-8 ≤ x < 0` and `1 < y ≤ 4` sometimes exhausted the same budget.
-An inconclusive result establishes neither validity nor infeasibility.
+### Integer remainder counterexamples
+
+`integerWrongSign` claims `x % y >= 0` for integers `-8 ≤ x < 0` and
+`1 < y ≤ 4`. The first guess satisfies the claim because JavaScript
+returns negative zero. Increasing the dividend by one gives a legal
+counterexample. Replay both results in Node.js with
+
+```js
+Object.is(-8 % 2, -0)  // true
+-7 % 2                 // -1
+```
+
+In total verification, the numeric search considers direct remainders of
+two distinct Number variables with explicit integer facts. If the first
+guess gives an exact multiple and the divisor magnitude exceeds one,
+the search can try one additional dividend across the whole query. It
+requires safe integers for both operands and the successor, and leaves
+literal bindings intact. Each attempt starts from the original facts and
+types. Only a native SAT model of the complete query plus the guesses
+establishes a witness. A conflict, UNSAT or unknown leaves the ordinary
+fallback available.
+
+Two runs per revision used OCaml 5.3.0, Z3 4.13.3, the same 1 s optional
+and 30 s required limits, normal logging and SMT dumps. Times cover the
+full CLI invocation. The baseline sometimes exhausted the required budget
+in earlier testing.
+
+| Contract | Before (`868f63c6`) | With the adjacent guess |
+| --- | --- | --- |
+| `integerWrongSign` | unproved, 22.17 s and 21.51 s | unproved, 0.14 s and 0.13 s |
+| `integerExactMultiple` | proved, 2.20 s and 2.48 s | proved, 2.13 s and 2.40 s |
+| `negativeRemainder` | proved, 2.34 s and 2.19 s | proved, 2.14 s and 2.30 s |
+| `wrongSign` | unproved, 2.05 s and 1.61 s | unproved, 1.13 s and 1.68 s |
+
+For `integerWrongSign`, the first optional query returned UNSAT and the
+next returned SAT, replacing the expensive required SAT search.
+`integerExactMultiple` restricts the inputs to `(-8, 2)`. Its bounds
+exclude the adjacent guess. The required queries returned UNSAT, proving
+both the comparison and negative zero identity. With a 100 ms limit a
+required query timed out and Gillian reported `unknown` with exit 124.
+
+In a separate native check, adding the independent Number constraint
+`z % 1 == 0` to the counterexample query exhausted a 10 ms budget. Both
+the adjacent guess and the required fallback returned unknown. Repeating
+the check ran both again. At the normal budget, the adjacent guess gave
+SAT and the repeat used the cached witness.
 
 ## Pending integration work
 
