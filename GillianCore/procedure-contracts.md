@@ -215,14 +215,40 @@ and true for AND and implication. Preserve every enclosing guard.
   must cover every valuation. Keep outer guards outside shadowing binders.
   Total proofs retain their existing restrictions on quantified expressions.
 
-ROA-6856 tests these rules directly. ROA-6858 owns adoption of `prepare`
-by normalization, body assertions and postcondition matching.
+Both traversals check the left operand and its Boolean type first.
+Literal guards and direct contradictions can short-circuit locally. A
+binder resets these local facts and preserves the outer path. Keep a
+symbolic requirement under its guard, including a nonzero divisor or a
+list bound. Never reduce that requirement again to guess why it succeeded.
+
+Before a potentially missing read, a concrete evaluation of a symbolic
+byte offset or rejection of unsupported syntax, ask for path exclusion
+if a guard might prevent execution. `is_bound` can certify availability
+without reading the store. A static numeric constant uses the same byte
+bounds as its literal and needs no external evaluation.
+For a non-Number literal such as `1i`, check the byte read's Number
+requirement first. If the context establishes only the guarded requirement,
+request exclusion before rejecting the unsupported read. Never apply
+`is_int` to that literal.
+
+For `s-nth(s, i)` under a symbolic guard, first require that `s` has
+string type on that path. Unless `s` is a string literal, also guard the
+byte-length bound with this type condition. That keeps reduction from
+converting a non-string to bytes when the path is dead. The separate
+type requirement still rejects a live non-string at the original read.
+When the source contains a computation or the offset requires evaluation,
+ask for path exclusion before visiting either operand. A type check on a
+nested read can itself force that read before the outer conversion.
 
 ### Evidence for guarded operations
 
 [Proof_context](engine/Abstraction/Proof_context.mli) defines the handoff
-between traversal (ROA-6867) and proof state (ROA-6869). ROA-6873 introduces
-the contract and [controlled tests](test/proof_context_tests.ml) only.
+between traversal (ROA-6867) and proof state (ROA-6869).
+[Traversal tests](test/assertion_domains.ml) supply controlled responses.
+`Totality.check_domain` adapts its existing callbacks locally. A
+successful `require` supplies only `Established`. ROA-6869 owns live evidence for
+exclusion during domain checks. ROA-6858 owns adoption of `prepare` by
+normalization, body assertions and postcondition matching.
 
 For `b ==> defined(E)`, a context can establish the implication even when
 it knows nothing about whether execution reaches `E`. `Established` lets
@@ -233,7 +259,11 @@ existential. Each decision belongs to its original request.
 
 `Rejected` reports a failure at the original operation. `Unresolved`
 leaves an optional check pending and blocks a required proof. Neither
-outcome justifies skipping an operand.
+outcome justifies skipping an operand. Traversal reports a rejection or
+mandatory unknown through `Check_failed` with the original decision.
+If exclusion reaches the root without a guarded operand to replace,
+traversal raises `Unreachable_path` so the caller can handle the whole
+path without inventing a value.
 
 ### Argument count and result at a call
 

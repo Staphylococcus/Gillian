@@ -4,22 +4,44 @@
 type mode = Proof_context.mode = Executable | Total | Partial
 type role = Proof_context.role = Value | Premise | Assertion
 
+module Proof = Proof_context
+
 exception Unsupported of string
+exception Check_failed : 'a Proof.decision -> exn
+exception Unreachable_path
 
 let unsupported message = raise (Unsupported message)
 
-type strategy = Guarded | Resolve of (string -> unit)
+type strategy =
+  | Guarded
+  | Resolve of { is_bound : string -> bool; read : string -> unit }
 
-(* Outer guards remain outside inner binders, including a binder that
-   shadows an outer variable. Skipping even inside an existential requires
-   deadness for every valuation. *)
-let close scope condition =
-  List.fold_left
-    (fun goal (outer, bindings) ->
-      Expr.BinOp (outer, Impl, ForAll (bindings, goal)))
-    condition scope
+(* Keep local evidence within one binder scope. The full guard, including
+   repeated operands, remains the source of every proof obligation. *)
+type branch = {
+  path : Proof.path;
+  facts : Expr.Set.t;
+  guarded : bool;
+  mutable queried : bool;
+}
 
-let walk strategy ~mode ~closed_entry ~role ~require ~proves ~evaluate expr =
+let branch path facts guarded = { path; facts; guarded; queried = false }
+
+let rec assume facts = function
+  | Expr.Lit (Bool b) -> if b then Some facts else None
+  | UnOp (Not, Lit (Bool b)) -> if b then None else Some facts
+  | UnOp (Not, UnOp (Not, e)) -> assume facts e
+  | e ->
+      let opposite = match e with UnOp (Not, x) -> x | _ -> Expr.UnOp (Not, e) in
+      if Expr.Set.mem opposite facts then None
+      else
+        let facts = Expr.Set.add e facts in
+        match e with
+        | BinOp (l, And, r) ->
+            Option.bind (assume facts l) (fun fs -> assume fs r)
+        | _ -> Some facts
+
+let walk strategy ~mode ~closed_entry ~role ~loc ~context ~evaluate expr =
   let proof = mode <> Executable in
   let typ e t = Expr.BinOp (UnOp (TypeOf, e), Equal, Lit (Type t)) in
   let nonnegative e = Expr.BinOp (Lit (Int Z.zero), ILessThanEqual, e) in
@@ -27,23 +49,41 @@ let walk strategy ~mode ~closed_entry ~role ~require ~proves ~evaluate expr =
   let bounded e =
     Expr.BinOp (e, ILessThanEqual, Lit (Int (Z.of_int max_int)))
   in
-  let dead scope guard = proves (close scope (Expr.UnOp (Not, guard))) in
-  (* Preparation already checks the path at each branch. The guarded
-     checker needs a reachability query only for unsupported syntax and
-     operations that need a concrete value. *)
-  let skip scope guard =
-    match strategy with Guarded -> dead scope guard | Resolve _ -> false
+  (* An exclusion unwinds strict parents up to the nearest guarded RHS.
+     Use a local exception so a nested callback cannot skip this branch. *)
+  let exception Skip in
+  let decide : type a. branch -> Expr.t -> Proof.necessity -> a Proof.goal -> unit =
+   fun branch operation necessity goal ->
+    let decision = Proof.ask context
+        { operation; goal; path = branch.path; mode; role; loc; necessity } in
+    match decision.outcome with
+    | Established -> ()
+    | Unreachable -> raise Skip
+    | Unresolved _ when necessity = Optional -> ()
+    | Unresolved _ | Rejected _ -> raise (Check_failed decision)
   in
-  let require_under scope guard expr goal =
-    require expr (close scope (Expr.BinOp (guard, Impl, goal)))
+  let need branch original goal = decide branch original Required (Domain goal) in
+  let before_force branch operation =
+    if branch.guarded && not branch.queried then (
+      decide branch operation Optional Omit;
+      (* Only an inconclusive query returns here. Keep every required
+         check, without asking the same exclusion again on this path. *)
+      branch.queried <- true)
   in
-  (* Strict operators receive their children after left-to-right checking.
-     Keep the original operation for diagnostic attribution. *)
-  let strict scope guard original (expr : Expr.t) =
-    let need = require_under scope guard original in
-    let reject message =
-      if not (skip scope guard) then unsupported message
-    in
+  let reject branch original message =
+    before_force branch original;
+    unsupported message
+  in
+  let extend parent take =
+    match assume parent.facts take with
+    | None -> raise Skip
+    | Some facts ->
+        branch (Proof.under parent.path take) facts
+          (parent.guarded || not (Expr.Set.is_empty facts))
+  in
+  let strict current original (expr : Expr.t) =
+    let need = need current original in
+    let reject = reject current original in
     match expr with
     | BinOp (list, LstNth, index) ->
         List.iter need
@@ -75,34 +115,53 @@ let walk strategy ~mode ~closed_entry ~role ~require ~proves ~evaluate expr =
               (Expr.BinOp (start, IPlus, count), ILessThanEqual, length list);
           ]
     | BinOp (string, StrNth, index) ->
-        List.iter need
-          [
-            typ string StringType;
-            typ index NumberType;
-            Expr.UnOp (IsInt, index);
-            Expr.BinOp (Lit (Num 0.), FLessThanEqual, index);
-          ];
+        let is_string = typ string StringType in
+        need is_string;
+        need (typ index NumberType);
+        (* A guarded type proof does not make an integer literal a Number.
+           Ask for exclusion before rejecting an unsupported offset, without
+           ever submitting it to the Number-only operations below. *)
+        (match index with
+        | Lit literal when Literal.type_of literal <> NumberType ->
+            reject "byte indexing requires a Number offset."
+        | _ -> ());
+        need (Expr.UnOp (IsInt, index));
+        need (Expr.BinOp (Lit (Num 0.), FLessThanEqual, index));
         (* The concrete byte-offset bridge has no binder environment. *)
         let symbolic () =
-          unsupported "symbolic byte indexing needs a checked numeric/index bridge."
+          reject "symbolic byte indexing needs a checked numeric/index bridge."
         in
-        if scope <> [] then (
+        if current.path.scope <> [] then (
           let names = Expr.lvars index in
-          if List.exists (fun (_, bindings) ->
-              List.exists (fun (name, _) -> Containers.SS.mem name names) bindings)
-              scope then symbolic ());
+          if List.exists (fun (frame : Proof.frame) ->
+              List.exists (fun (name, _) -> Containers.SS.mem name names) frame.bindings)
+              current.path.scope then symbolic ());
+        let value =
+          match index with
+          | Lit (Constant c) -> (
+              match Literal.static_constant c with
+              | Some literal -> Expr.Lit literal
+              | None -> symbolic ())
+          | Lit _ -> index
+          | _ -> evaluate index
+        in
         let offset =
-          match evaluate index with
+          match value with
           | Expr.Lit (Num n) when Float.is_finite n && Float.is_integer n ->
               Expr.Lit (Int (Z.of_float n))
           | _ -> symbolic ()
         in
-        List.iter need
-          [
-            bounded offset;
-            Expr.BinOp
-              (offset, ILessThan, length (Expr.UnOp (StrToBytes, string)));
-          ]
+        need (bounded offset);
+        let bound =
+          Expr.BinOp (offset, ILessThan, length (Expr.UnOp (StrToBytes, string)))
+        in
+        (* The earlier type check proves path ==> is_string. Keep that
+           prerequisite next to the partial conversion so reduction cannot
+           force StrToBytes on a non-string under a symbolic guard. *)
+        need (match string with
+          | Lit (String _) -> bound
+          | _ when current.guarded -> Expr.BinOp (is_string, Impl, bound)
+          | _ -> bound)
     | BinOp (left, (IDiv | IMod), right) ->
         List.iter need
           [
@@ -231,23 +290,16 @@ let walk strategy ~mode ~closed_entry ~role ~require ~proves ~evaluate expr =
     | ESet _ | EList _ -> ()
     | _ -> assert false
   in
-  let rec visit scope guard expr =
-    let child = visit scope guard in
-    let reject message =
-      if not (skip scope guard) then unsupported message;
-      expr
-    in
-    let checked e = strict scope guard expr e; e in
+  let rec visit current expr =
+    let child = visit current in
+    let reject = reject current expr in
+    let checked e = strict current expr e; e in
     let binary left op right =
       let l = child left in
       let r = child right in
       checked (if l == left && r == right then expr else Expr.BinOp (l, op, r))
     in
-    let elements make xs =
-      match strategy with
-      | Guarded -> List.iter (fun e -> ignore (child e)) xs; checked expr
-      | Resolve _ -> checked (make (List.map child xs))
-    in
+    let elements make xs = checked (make (List.map child xs)) in
     match expr with
     | Expr.Lit (Loc loc) when closed_entry && Names.is_lloc_name loc ->
         reject "closed entry cannot name a generated concrete location."
@@ -255,22 +307,25 @@ let walk strategy ~mode ~closed_entry ~role ~require ~proves ~evaluate expr =
         reject "nondeterministic runtime constants need an explicit model."
     | BinOp (left, ((And | Or | Impl) as op), right) ->
         let l = child left in
-        require_under scope guard expr (typ l BooleanType);
+        need current expr (typ l BooleanType);
         let take = if op = Or then Expr.UnOp (Not, l) else l in
-        let path = Expr.BinOp (guard, And, take) in
-        (* A guarded implication suffices for ordinary domain checks.
-           Before evaluating reads, decide reachability on the entire path.
-           Never expose a skipped operand to a later parent check. *)
         let r =
-          match strategy with
-          | Resolve _ when dead scope path -> Expr.bool (op <> And)
-          | _ ->
-              let r = visit scope path right in
-              require_under scope path expr (typ r BooleanType);
-              r
+          try
+            let branch = extend current take in
+            let r = visit branch right in
+            need branch expr (typ r BooleanType);
+            r
+          with Skip -> Expr.bool (op <> And)
         in
         if l == left && r == right then expr else BinOp (l, op, r)
-    | BinOp (_, StrNth, _) when skip scope guard -> expr
+    | BinOp (string, StrNth, index) ->
+        (* Even a child type goal can force a partial computation before
+           the byte conversion. A simple source and static offset can keep
+           their obligations guarded without a separate query. *)
+        (match string, index with
+        | (Lit _ | LVar _ | PVar _ | ALoc _), Lit _ -> ()
+        | _ -> before_force current expr);
+        binary string StrNth index
     | BinOp (left, op, right) -> binary left op right
     | UnOp (op, e) ->
         let value = child e in
@@ -291,14 +346,19 @@ let walk strategy ~mode ~closed_entry ~role ~require ~proves ~evaluate expr =
     | ESet xs when proof -> elements (fun es -> Expr.ESet es) xs
     | EList xs -> elements (fun es -> Expr.EList es) xs
     | PVar name ->
-        (match strategy with Guarded -> () | Resolve read -> read name);
+        (match strategy with
+        | Guarded -> ()
+        | Resolve { is_bound; read } ->
+            if not (is_bound name) then (before_force current expr; read name));
         expr
     | Lit _ -> expr
     | (LVar _ | ALoc _) when proof -> expr
     | (ForAll (bindings, body) | Exists (bindings, body)) when mode = Partial ->
-        let inner = (guard, bindings) :: scope in
-        let body' = visit inner Expr.true_ body in
-        require_under inner Expr.true_ body (typ body' BooleanType);
+        let kind = match expr with ForAll _ -> Proof.Universal | _ -> Existential in
+        let inner = branch (Proof.bind current.path kind bindings)
+            Expr.Set.empty current.guarded in
+        let body' = visit inner body in
+        need inner body (typ body' BooleanType);
         if body == body' then expr
         else (match expr with
           | ForAll _ -> ForAll (bindings, body')
@@ -307,15 +367,19 @@ let walk strategy ~mode ~closed_entry ~role ~require ~proves ~evaluate expr =
     | ForAll _ | Exists _ | Cases _ ->
         reject "logical-only expressions in executable code."
   in
-  let result = visit [] Expr.true_ expr in
-  (match role with
-  | Value -> ()
-  | Premise | Assertion ->
-      require_under [] Expr.true_ (Expr.UnOp (Not, expr)) (typ result BooleanType));
-  result
+  let root = branch Proof.root Expr.Set.empty false in
+  try
+    let result = visit root expr in
+    (match role with
+    | Value -> ()
+    | Premise | Assertion -> need root expr (typ result BooleanType));
+    result
+  with Skip -> raise Unreachable_path
 
-let check ~mode ~closed_entry ~role ~require ~proves ~evaluate expr =
-  ignore (walk Guarded ~mode ~closed_entry ~role ~require ~proves ~evaluate expr)
+let check ?loc ~mode ~closed_entry ~role ~context ~evaluate expr =
+  ignore (walk Guarded ~mode ~closed_entry ~role ~loc ~context ~evaluate expr)
 
-let prepare ~mode ~closed_entry ~role ~read ~require ~proves ~evaluate expr =
-  walk (Resolve read) ~mode ~closed_entry ~role ~require ~proves ~evaluate expr
+let prepare ?loc ?(is_bound = fun _ -> false) ~mode ~closed_entry ~role ~read
+    ~context ~evaluate expr =
+  walk (Resolve { is_bound; read }) ~mode ~closed_entry ~role ~loc ~context
+    ~evaluate expr

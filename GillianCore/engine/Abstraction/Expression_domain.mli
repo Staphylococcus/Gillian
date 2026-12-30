@@ -12,35 +12,39 @@ type role = Proof_context.role = Value | Premise | Assertion
 
 exception Unsupported of string
 
-(** [require operation goal] must discharge [goal] or raise before returning.
-    [proves goal] returns true only for an established goal. A false answer
-    supplies no evidence. Errors from either callback propagate unchanged.
-    [evaluate] supplies the concrete byte offset for string indexing.
+(** A rejection or mandatory unknown retains the originating request and
+    reason. An exclusion outside any guarded operand leaves no expression
+    to return, including for non-Boolean values. *)
+exception Check_failed : 'a Proof_context.decision -> exn
+exception Unreachable_path
 
-    [check] emits guarded obligations. Supported operators need no additional
-    solver queries to prove which branch executes. *)
+(** Check domains under the complete path. [evaluate] resolves nonliteral
+    byte offsets. Both traversals propagate callback exceptions. *)
 val check :
+  ?loc:Location.t ->
   mode:mode ->
   closed_entry:bool ->
   role:role ->
-  require:(Expr.t -> Expr.t -> unit) ->
-  proves:(Expr.t -> bool) ->
+  context:Proof_context.t ->
   evaluate:(Expr.t -> Expr.t) ->
   Expr.t ->
   unit
 
 (** [prepare] checks the same domains and returns an expression for use in
-    the current context only. It checks each left operand before asking
-    whether the right operand is unreachable. [read] checks the availability
-    of a required program variable or raises. Under quantifiers, obligations
+    the current context only. It checks each left operand before considering
+    the right. [is_bound] can certify availability without reading a value.
+    Otherwise [read] must check availability or raise. Only a potentially
+    unsafe read, concrete evaluation or unsupported operation demands a
+    reachability proof after local reasoning. Under quantifiers, obligations
     cover all valuations and keep outer path conditions outside the binder. *)
 val prepare :
+  ?loc:Location.t ->
+  ?is_bound:(string -> bool) ->
   mode:mode ->
   closed_entry:bool ->
   role:role ->
   read:(string -> unit) ->
-  require:(Expr.t -> Expr.t -> unit) ->
-  proves:(Expr.t -> bool) ->
+  context:Proof_context.t ->
   evaluate:(Expr.t -> Expr.t) ->
   Expr.t ->
   Expr.t
