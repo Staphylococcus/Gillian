@@ -1,5 +1,5 @@
 (cram
- (deps %{bin:gillian-js} trailing.js execution.js documentation.js))
+ (deps %{bin:gillian-js} trailing.js execution.js documentation.js header.js))
 
 (test
  (name compilerTests)

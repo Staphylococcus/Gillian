@@ -4,6 +4,7 @@ let test_suites : unit Alcotest.test list =
     ("Gil_syntax.Literals", Gil_syntax_tests.Literals.tests);
     ("PMap", Pmap_tests.tests);
     ("Reduction.NumToInt", Num_to_int.tests);
+    ("SMT", Smt_tests.tests);
   ]
 
 let () = Alcotest.run "Gillian" test_suites

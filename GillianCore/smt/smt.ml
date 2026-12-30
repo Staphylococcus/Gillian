@@ -727,13 +727,19 @@ module Encoding = struct
     | Simple_wrapped  (** Cannot be a set *)
     | Extended_wrapped  (** Can be a set *)
 
+  type value = { kind : kind; expr : sexp }
+
   type t = {
-    consts : (string * sexp) Hashset.t; [@default Hashset.empty ()]
-    kind : kind;
+    consts : (string * sexp) Hashset.t;
     extra_asrts : sexp list;
-    expr : sexp; [@main]
+    value : value;
   }
-  [@@deriving make]
+
+  let return ?(consts = Hashset.empty ()) ?(extra_asrts = []) value =
+    { consts; extra_asrts; value }
+
+  let make ?consts ?extra_asrts ~kind expr =
+    return ?consts ?extra_asrts { kind; expr }
 
   let merge_consts a b =
     let result = Hashset.copy a in
@@ -763,25 +769,21 @@ module Encoding = struct
 
   let ( >- ) expr typ = native typ expr
 
-  let ( let>- ) (enc : t) (f : t -> t) =
-    let enc' = f enc in
+  let ( let>- ) enc f =
+    let enc' = f enc.value in
     let consts = merge_consts enc.consts enc'.consts in
     let extra_asrts = enc.extra_asrts @ enc'.extra_asrts in
     { enc' with consts; extra_asrts }
 
-  let ( let>-- ) (encs : t list) (f : t list -> t) =
-    let enc' = f encs in
+  let ( let>-- ) encs f =
+    let enc' = f (List.map (fun enc -> enc.value) encs) in
     let consts = merge_consts (all_consts encs) enc'.consts in
     let extra_asrts =
       List.concat_map (fun e -> e.extra_asrts) encs @ enc'.extra_asrts
     in
     { enc' with consts; extra_asrts }
 
-  let get_native
-      ~accessor
-      ~recognizer
-      ~typ
-      ({ expr; kind; extra_asrts; _ } as enc) : t =
+  let get_native ~accessor ~recognizer ~typ { expr; kind } : t =
     let expr, guards =
       match kind with
       | Native _ ->
@@ -800,9 +802,7 @@ module Encoding = struct
               Ext_lit_operations.Gil_sing_elem.recognize expr;
             ] )
     in
-    let extra_asrts = guards @ extra_asrts in
-    let kind = Native typ in
-    { enc with expr; extra_asrts; kind }
+    native ~extra_asrts:guards typ expr
 
   let simply_wrapped expr =
     require_definition def_gil_literal;
@@ -815,11 +815,11 @@ module Encoding = struct
   (** Takes a value either natively encoded or simply wrapped and returns a
       value simply wrapped. Careful: do not use wrap with a a set, as they
       cannot be simply wrapped *)
-  let simple_wrap ({ expr; kind; extra_asrts; _ } as enc) =
+  let simple_wrap ({ expr; kind } as value) =
     let open Lit_operations in
     require_definition def_gil_literal;
     match kind with
-    | Simple_wrapped -> enc
+    | Simple_wrapped -> return value
     | Native typ ->
         let construct =
           match typ with
@@ -839,24 +839,29 @@ module Encoding = struct
               exceptf "Cannot simple-wrap value of type %s"
                 (Gil_syntax.Type.str typ)
         in
-        { enc with expr = construct expr; kind = Simple_wrapped }
+        make ~kind:Simple_wrapped (construct expr)
     | Extended_wrapped ->
         let guard = Ext_lit_operations.Gil_sing_elem.recognize expr in
-        let extra_asrts = guard :: extra_asrts in
         let expr = Ext_lit_operations.Gil_sing_elem.access expr in
-        { enc with extra_asrts; expr; kind = Simple_wrapped }
+        make ~extra_asrts:[ guard ] ~kind:Simple_wrapped expr
 
-  let extend_wrap ({ expr; kind; _ } as enc) =
+  let extend_wrap ({ expr; kind } as value) =
     require_definition def_gil_ext_literal;
     match kind with
-    | Extended_wrapped -> enc
+    | Extended_wrapped -> return value
     | Native SetType ->
         let expr = Ext_lit_operations.Gil_set.construct expr in
-        { enc with expr; kind = Extended_wrapped }
+        make ~kind:Extended_wrapped expr
     | _ ->
-        let enc = simple_wrap enc in
-        let expr = Ext_lit_operations.Gil_sing_elem.construct enc.expr in
-        { enc with expr; kind = Extended_wrapped }
+        let>- wrapped = simple_wrap value in
+        make ~kind:Extended_wrapped
+          (Ext_lit_operations.Gil_sing_elem.construct wrapped.expr)
+
+  let extend_encoding enc =
+    let>- value = enc in
+    extend_wrap value
+
+  let extended_undefined () = (extend_encoding undefined_encoding).value.expr
 
   include struct
     open Lit_operations
@@ -885,18 +890,16 @@ module Encoding = struct
       get_native ~accessor:Type.access ~recognizer:Type.recognize ~typ:TypeType
   end
 
-  let get_set ({ kind; expr; extra_asrts; _ } as enc) : t =
+  let get_set ({ kind; expr } as value) : t =
     match kind with
     | Native SetType ->
         require_definition def_gil_literal;
-        enc
+        return value
     | Extended_wrapped ->
         require_definition def_gil_ext_literal;
         let guard = Ext_lit_operations.Gil_set.recognize expr in
-        let extra_asrts = guard :: extra_asrts in
         let expr = Ext_lit_operations.Gil_set.access expr in
-        let kind = Native SetType in
-        { enc with kind; extra_asrts; expr }
+        native ~extra_asrts:[ guard ] SetType expr
     | _ -> exceptf "wrong encoding of set"
 
   let get_datatype name =
@@ -949,7 +952,7 @@ let typeof_extended e =
   let typeof_simple = e |> Gil_sing_elem.access |> typeof_simple in
   ite guard (encode_type SetType) typeof_simple
 
-let typeof_expression ({ kind; expr; _ } : Encoding.t) =
+let typeof_expression ({ kind; expr } : Encoding.value) =
   match kind with
   | Native typ -> encode_type typ
   | Simple_wrapped -> typeof_simple expr
@@ -1008,16 +1011,15 @@ let rec encode_lit (lit : Literal.t) : Encoding.t =
     | Type t -> encode_type t >- TypeType
     | LList lits ->
         require_definition def_gil_literal;
-        let>-- args = List.map (fun lit -> simple_wrap (encode_lit lit)) lits in
+        let>-- args = List.map encode_lit lits in
+        let>-- args = List.map simple_wrap args in
         let args = List.map (fun arg -> arg.expr) args in
         list args >- ListType
     | Constant _ -> raise (Exceptions.Unsupported "Z3 encoding: constants")
   with Failure msg -> exceptf "DEATH: encode_lit %a. %s" Literal.pp lit msg
 
-let encode_equality (p1 : Encoding.t) (p2 : Encoding.t) : Encoding.t =
+let encode_equality (p1 : Encoding.value) (p2 : Encoding.value) : Encoding.t =
   let open Encoding in
-  let>- _ = p1 in
-  let>- _ = p2 in
   match (p1.kind, p2.kind) with
   | Native t1, Native t2 when Type.equal t1 t2 ->
       let expr =
@@ -1042,8 +1044,8 @@ let encode_equality (p1 : Encoding.t) (p2 : Encoding.t) : Encoding.t =
 let encode_binop (op : BinOp.t) (p1 : Encoding.t) (p2 : Encoding.t) : Encoding.t
     =
   let open Encoding in
-  let>- _ = p1 in
-  let>- _ = p2 in
+  let>- p1 = p1 in
+  let>- p2 = p2 in
   (* In the case of strongly typed operations, we do not perform any check.
      Type checking has happened before reaching z3, and therefore, isn't required here again.
      An unknown type is represented by the [None] variant of the option type.
@@ -1173,7 +1175,7 @@ let encode_binop (op : BinOp.t) (p1 : Encoding.t) (p2 : Encoding.t) : Encoding.t
 let encode_unop ~llen_lvars ~e (op : UnOp.t) le =
   let open Encoding in
   let open Axiomatised_operations in
-  let>- _ = le in
+  let>- le = le in
   match op with
   | IUnaryMinus ->
       let>- le = get_int le in
@@ -1233,7 +1235,9 @@ let encode_unop ~llen_lvars ~e (op : UnOp.t) le =
       le.expr |> int_to_real >- NumberType
   | IsInt ->
       let>- le = get_num le in
-      encode_equality (le.expr |> real_to_int |> int_to_real >- NumberType) le
+      encode_equality
+        { le with expr = le.expr |> real_to_int |> int_to_real }
+        le
   | BitwiseNot
   | M_isNaN
   | M_abs
@@ -1347,7 +1351,7 @@ let encode_quantified_expr
   let gamma = copy_extend_gamma gamma quantified_vars in
   let encoded_assertion, consts, extra_asrts =
     match encode_expr ~gamma ~llen_lvars ~list_elem_vars assertion with
-    | { kind = Native BooleanType; expr; consts; extra_asrts } ->
+    | { value = { kind = Native BooleanType; expr }; consts; extra_asrts } ->
         (expr, consts, extra_asrts)
     | _ -> exceptf "the thing inside forall is not boolean!"
   in
@@ -1486,17 +1490,18 @@ let rec encode_logical_expression
                  encode_bound_expr ~encode_expr:encode_logical_expression ~gamma
                    ~llen_lvars ~list_elem_vars bts e
                in
-               let encoded = extend_wrap encoded in
+               let encoded = extend_encoding encoded in
                let fields =
                  List.map2
                    (fun b (acc, _) ->
                      (sanitize_identifier b, atom acc <| le_native.expr))
                    bs V.params
                in
-               ((V.recognize le_native.expr, let_ fields encoded.expr), encoded))
+               ( (V.recognize le_native.expr, let_ fields encoded.value.expr),
+                 encoded ))
         |> List.split
       in
-      let fallback = (extend_wrap undefined_encoding).expr in
+      let fallback = extended_undefined () in
       let>-- _ = encs in
       extended_wrapped
         (List.fold_right (fun (is_c, e) acc -> ite is_c e acc) cs fallback)
@@ -1541,16 +1546,16 @@ and require_usr_functions () =
              | None -> (sanitize_identifier x, t_gil_ext_literal)
         in
         let enc =
-          Encoding.extend_wrap
+          Encoding.extend_encoding
           @@ encode_logical_expression ~gamma ~llen_lvars:SS.empty
                ~list_elem_vars:SS.empty f.func_definition
         in
         let body =
           match enc.extra_asrts with
-          | [] -> enc.expr
+          | [] -> enc.value.expr
           | asrts ->
-              ite (bool_ands asrts) enc.expr
-                (Encoding.extend_wrap Encoding.undefined_encoding).expr
+              ite (bool_ands asrts) enc.value.expr
+                (Encoding.extended_undefined ())
         in
         let params = List.map (fun (x, t) -> list [ atom x; t ]) params in
         (list [ atom f.func_name; list params; t_gil_ext_literal ], body)
@@ -1675,7 +1680,7 @@ let encode_assertions_needs_handler (fs : Expr.Set.t) (gamma : typenv) :
   in
   let asrts =
     let extra_asrts = List.concat_map (fun e -> e.extra_asrts) encoded in
-    let encoded_asrts = List.map (fun e -> e.expr) encoded in
+    let encoded_asrts = List.map (fun e -> e.value.expr) encoded in
     List.map assume (extra_asrts @ encoded_asrts)
   in
   consts @ asrts

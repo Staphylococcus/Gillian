@@ -1,0 +1,9 @@
+; Exercise the private encoder without adding it to the public SMT interface.
+(copy_files ../smt.ml)
+
+(test
+ (name encoding_tests)
+ (libraries alcotest gil_syntax utils simple_smt sexplib)
+ (preprocess
+  (pps ppx_deriving.std ppx_deriving_yojson))
+ (flags :standard -open Utils.Prelude))
