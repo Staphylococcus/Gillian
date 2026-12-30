@@ -598,6 +598,7 @@ let controlled ?(proves = fun _ -> Alcotest.fail "redundant reachability request
     | Domain goal ->
         Alcotest.(check bool) "mandatory domain" true (request.necessity = Required);
         respond request goal
+    | Index index -> respond request (Engine.Index_domain.obligation index)
   in
   Proof.{ answer }
 
@@ -1197,10 +1198,14 @@ let quantified_skip () =
   let offset = Expr.LVar "#offset" in
   let lookup = Expr.BinOp (Expr.string "a", StrNth, offset) in
   let expr = Expr.ForAll ([ "#offset", Some NumberType ], BinOp (lookup, Equal, lookup)) in
-  (* The byte-offset callback only knows the outer store. *)
-  match prepare ~mode:Partial ~proves:(fun _ -> false) expr with
-  | exception Domain.Unsupported _ -> ()
-  | _ -> Alcotest.fail "used a free store value as a quantified offset"
+  (* The outer store cannot supply the quantified offset. *)
+  let bound = Engine.Index_domain.obligation
+      { units = Bytes; source = Expr.string "a"; index = offset } in
+  let scoped = Expr.BinOp (Expr.true_, Impl,
+      ForAll (["#offset",Some NumberType], BinOp (Expr.true_, Impl, bound))) in
+  let require _ goal = if Expr.equal goal scoped then raise Invalid_domain in
+  Alcotest.check_raises "require the bound under its binder" Invalid_domain
+    (fun () -> ignore (prepare ~mode:Partial ~require ~proves:(fun _ -> false) expr))
 
 let premise_and_argument () =
   let b = Expr.LVar "#b" in

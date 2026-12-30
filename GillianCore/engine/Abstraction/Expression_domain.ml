@@ -114,6 +114,12 @@ let walk strategy ~mode ~closed_entry ~role ~loc ~context ~evaluate expr =
             Expr.BinOp
               (Expr.BinOp (start, IPlus, count), ILessThanEqual, length list);
           ]
+    | BinOp (source, (StrNth | Utf16Nth | Utf16CodeUnit as op), offset)
+      when mode = Partial && (match offset with Lit _ -> false | _ -> true) ->
+        need (typ source (if op = StrNth then StringType else Utf16Type));
+        need (typ offset NumberType);
+        let units = if op = StrNth then Index_domain.Bytes else Utf16 in
+        decide current original Required (Index { units; source; index = offset })
     | BinOp (string, StrNth, index) ->
         let is_string = typ string StringType in
         need is_string;

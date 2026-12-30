@@ -138,6 +138,7 @@ let invalid ~indirect mode =
               (request.loc = Some source);
             match request.goal with
             | Domain condition -> same "live requirement" goal condition
+            | Index _ -> Alcotest.fail "unexpected symbolic index"
             | Omit -> Alcotest.fail "rejected omission"));
         Alcotest.(check int)
           (Fmt.str "mandatory proof %a (live=%b) %a" Expr.pp op live
@@ -367,6 +368,7 @@ let order mode =
    fun request ->
     (match request.goal with
     | Omit -> Alcotest.fail "separate exclusion"
+    | Index _ -> Alcotest.fail "unexpected symbolic index"
     | Domain goal ->
         if Expr.equal request.operation op then
           match goal with

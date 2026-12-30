@@ -66,6 +66,7 @@ let check_domain ~mode ~role ~require ~proves ~evaluate expr =
     let goal = Proof_context.obligation request in
     match request.goal with
     | Domain _ -> require request.operation goal; Established
+    | Index _ -> require request.operation goal; Established
     | Omit ->
         if proves goal then Unreachable else Unresolved "no proof of exclusion"
   in

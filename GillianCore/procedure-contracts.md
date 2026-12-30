@@ -240,6 +240,27 @@ When the source contains a computation or the offset requires evaluation,
 ask for path exclusion before visiting either operand. A type check on a
 nested read can itself force that read before the outer conversion.
 
+### Bounded string indices in partial proofs
+
+After checking both operand types, traversal sends a nonliteral offset
+to the proof context with the source, units and current path. The context
+opens binders and substitutes store values before
+[Index_domain](engine/Abstraction/Index_domain.mli) chooses a proof.
+The prepared read keeps its original Number expression.
+
+For integer casts and sums or differences with integral operands, prove
+each conversion and each arithmetic result lies in the inclusive range
+from −2⁵³ to 2⁵³ before using its integer equivalent. A small final result
+alone cannot rule out intermediate rounding. Check nonnegativity and a
+strict upper bound against the byte count or UTF-16 code-unit count.
+Byte reads also require a host integer offset.
+
+For symbolic Numbers, keep the integrality and sign checks. A constant
+threshold can separate the two bounds if the index lies below it and the
+length reaches it. When a shortcut fails, only a failed necessary condition
+can establish an invalid read. Otherwise the proof remains unresolved.
+Execution and total verification retain their existing index rules.
+
 ### Evidence for guarded operations
 
 [Proof_context](engine/Abstraction/Proof_context.mli) defines the handoff
