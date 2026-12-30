@@ -1,8 +1,8 @@
 (* Check operator domains before reduction can erase their results.
    Proof values can contain symbolic identities; executable syntax cannot.
    Short-circuit operands are required only on their evaluated paths. *)
-type mode = Executable | Total | Partial
-type role = Value | Premise | Assertion
+type mode = Proof_context.mode = Executable | Total | Partial
+type role = Proof_context.role = Value | Premise | Assertion
 
 exception Unsupported of string
 
