@@ -1237,10 +1237,8 @@ let preprocess ?cases (prog : ('a, int) Prog.t) (unfold : bool) : ('a, int) Prog
            or unchecked; never emit a second parent for its shadowed axiom.
            Unfold the axiom normally so passive capture cannot alter semantics. *)
         let emit_provenance name =
-          not !Config.Verification.total ||
-          match Hashtbl.find_opt procs' name with
-          | Some proc -> Option.is_none proc.Proc.proc_spec
-          | None -> true
+          Procedure_input_validation.uses_axiom ~total:!Config.Verification.total
+            (Hashtbl.find_opt procs' name)
         in
         let onlyspecs' = unfold_specs ?cases ~emit_provenance preds'' rec_info onlyspecs in
         (* create_partial_matches procs'';  *)
