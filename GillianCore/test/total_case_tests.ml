@@ -538,6 +538,119 @@ proc answer(x) { ret := x; return };
   (* Test source validation independently of recursive proof search. *)
   ignore (Engine.LogicPreprocessing.validate_inputs prog)
 
+let source_validation () =
+  with_total [ "helper"; "caller" ] @@ fun () ->
+  let prog = program {|
+pred P(a): Q(a);
+pred Q(b): P(b);
+axiomatic spec helper(x)
+[[ emp ]] [[ emp ]] normal;
+[[ emp ]] [[ emp ]] normal;
+[[ emp ]] [[ emp ]] normal
+spec helper(x)
+[[ P(x) ]] [[ (ret == x) ]] normal;
+[[ (hidden == x) ]] [[ emp ]] normal
+proc helper(x) { ret := x; return };
+spec caller() [[ emp ]] [[ emp ]] normal
+proc caller() { ret := 1i; return };
+|} in
+  let module Source = Engine.Procedure_input_validation in
+  let helper facts =
+    List.filter (fun (c : Source.contract) -> c.owner = "helper") facts
+  in
+  let inspect ~total =
+    let before =
+      (Hashtbl.copy prog.procs, Hashtbl.copy prog.only_specs, Hashtbl.copy prog.preds)
+    in
+    let facts = Source.inspect ~total prog in
+    Alcotest.(check bool) "preserve source tables" true
+      (before = (prog.procs, prog.only_specs, prog.preds));
+    facts
+  in
+  let check_helper facts origin has_body bad_index =
+    match helper facts with
+    | [ c ] ->
+        Alcotest.(check bool) "effective contract" true (c.origin = origin);
+        Alcotest.(check bool) "body presence" has_body c.has_body;
+        Alcotest.(check (list string)) "ordered inputs" [ "x" ] c.inputs;
+        Alcotest.(check int) "original cases" 2 (List.length c.cases);
+        List.iteri (fun i (case : Source.case) ->
+            let pre = (List.nth c.spec.spec_sspecs i).ss_pre in
+            Alcotest.(check int) "source index" i case.index;
+            Alcotest.(check bool) "source location" true
+              (Option.is_some case.location && case.location = snd pre);
+            Alcotest.(check (option string)) "case diagnostic"
+              (if i = bad_index then Some "undeclared input hidden" else None)
+              case.error)
+          c.cases
+    | _ -> Alcotest.fail "expected one effective helper contract"
+  in
+  let baseline = inspect ~total:true in
+  check_helper baseline Attached true 1;
+  Alcotest.(check (list int)) "partial mode keeps both contracts" [ 2; 3 ]
+    (List.map (fun (c : Source.contract) -> List.length c.cases)
+       (helper (inspect ~total:false)));
+  List.iter (fun all ->
+      C.things_to_verify := (if all then All else Specific);
+      C.procs_to_verify := [ "caller" ];
+      List.iter (fun observe ->
+          let cases = Cases.create prog in
+          let cases =
+            if observe then
+              Cases.observe cases (fun _ -> Alcotest.fail "validation emitted a verdict")
+            else cases
+          in
+          Alcotest.(check bool) "selection and observer independent" true
+            (baseline = inspect ~total:true);
+          Alcotest.(check bool) "inspection leaves proof slots untouched" false
+            (Cases.rejected_inputs (Some cases) "helper");
+          let view = Engine.LogicPreprocessing.validate_inputs ~cases prog in
+          Alcotest.(check bool) "adapter reports selected failures only" all
+            (Cases.rejected_inputs (Some cases) "helper");
+          Alcotest.(check bool) "adapter removes fallback only in its view" true
+            (Hashtbl.mem prog.only_specs "helper"
+             && not (Hashtbl.mem view.only_specs "helper")))
+        [ false; true ])
+    [ false; true ];
+  let proc = Prog.get_proc_exn prog "helper" in
+  let spec = Option.get proc.proc_spec in
+  let reversed = { spec with spec_sspecs = List.rev spec.spec_sspecs } in
+  Hashtbl.replace prog.procs "helper" { proc with proc_spec = Some reversed };
+  check_helper (inspect ~total:true) Attached true 0;
+  Hashtbl.replace prog.only_specs "helper" reversed;
+  Hashtbl.replace prog.procs "helper" { proc with proc_spec = None };
+  check_helper (inspect ~total:true) Axiomatic true 0;
+  Hashtbl.remove prog.procs "helper";
+  check_helper (inspect ~total:true) Axiomatic false 0
+
+let recheck_source_owner () =
+  with_total [ "answer" ] @@ fun () ->
+  let prog = program {|
+spec answer()
+[[ (false) ]] [[ emp ]] normal;
+[[ emp ]] [[ emp ]] normal
+proc answer() { ret := 0i; return };
+|} in
+  let proc = Prog.get_proc_exn prog "answer" in
+  let spec = Option.get proc.proc_spec in
+  let cases = Cases.create prog in
+  (* Expanded position zero belongs to source case one. *)
+  let expand index (s : Spec.st) =
+    if index = 0 then []
+    else
+      let pre = [ Asrt.Types [ (PVar "hidden", IntType) ] ] in
+      [ { s with ss_pre = (pre, snd s.ss_pre) }; s ]
+  in
+  let spec_sspecs = Cases.expand (Some cases) Procedure "answer" expand spec.spec_sspecs in
+  let proc_spec = Some { spec with spec_sspecs } in
+  Hashtbl.replace prog.procs "answer" { proc with proc_spec };
+  ignore (Engine.LogicPreprocessing.validate_inputs ~cases prog);
+  match Cases.slots cases with
+  | [ { input_error = None; _ }; { input_error = Some error; _ } ] ->
+      Alcotest.(check string) "source case after an empty expansion"
+        "answer case 1 PRE: undeclared input hidden" error.msg
+  | _ -> Alcotest.fail "recheck attributed the error to the wrong original case"
+
 let restricted_store () =
   with_total [ "answer" ] @@ fun () ->
   let module N = Engine.Normaliser.Make (PState) in
@@ -2163,6 +2276,8 @@ proc answer(y) { ret := y; return };
       ("undeclared input at verifier entry", undeclared_input);
       ("direct AST input scope", direct_input_scope);
       ("cyclic predicate input scope", cyclic_input_scope);
+      ("source validation without policy", source_validation);
+      ("recheck after an empty expansion", recheck_source_owner);
       ("restricted normalization store", restricted_store);
       ("instantiated input before pruning", instantiated_input);
       ("normalized procedure input identities", normalized_inputs);
