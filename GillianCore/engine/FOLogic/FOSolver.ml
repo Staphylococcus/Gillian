@@ -1885,7 +1885,15 @@ let check_entailment_simplified
          (Unix.gettimeofday () -. t); *)
       ret
 
+let entailment_observer = ref None
+
+let with_entailment_observer observe run =
+  let saved = !entailment_observer in
+  entailment_observer := Some observe;
+  Fun.protect ~finally:(fun () -> entailment_observer := saved) run
+
 let check_entailment ?on_model ?(matching = false) existentials left_fs right_fs gamma =
+  (match !entailment_observer with None -> () | Some observe -> observe right_fs);
   Smt.with_native_smt_context
     (fun () ->
       `Assoc
