@@ -94,6 +94,12 @@ type contract = {
   cases : case list;
 }
 
+(* Direct indexed programs can declare a procedure without any commands.
+   Its attached contract still determines axiom precedence. *)
+let has_body = function
+  | Some proc -> Array.length proc.Proc.proc_body > 0
+  | None -> false
+
 let uses_axiom ~total proc =
   not total || Option.is_none (Option.bind proc (fun p -> p.Proc.proc_spec))
 
@@ -117,7 +123,7 @@ let inspect ~total (prog : ('a, int) Prog.t) =
       { index; location; error }
     in
     let cases = List.mapi inspect_case spec.spec_sspecs in
-    let has_body = Option.is_some proc in
+    let has_body = has_body proc in
     contracts := { owner; origin; has_body; spec; inputs; cases } :: !contracts
   in
   Hashtbl.iter
