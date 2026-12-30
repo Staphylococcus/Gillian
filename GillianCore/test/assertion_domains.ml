@@ -583,3 +583,195 @@ let simplification_false_local_pair () =
 let tests = tests @
   [Alcotest.test_case "false simplification reports only its immediate local pair" `Quick
      (with_total simplification_false_local_pair)]
+
+module Domain = Engine.Expression_domain
+
+let guarded_operands () =
+  let guard = Expr.LVar "#b" in
+  let div = Expr.BinOp (Expr.int 1, IDiv, Expr.int 0) in
+  let rhs = Expr.BinOp (div, Equal, at) in
+  let expression = Expr.BinOp (guard, Impl, rhs) in
+  let conditions = ref [] in
+  let unexpected _ = Alcotest.fail "extra evaluation or reachability query" in
+  Totality.check_expression ~proof:true ~proves:unexpected ~evaluate:unexpected
+    ~require:(fun _ goal -> conditions := goal :: !conditions) expression;
+  let path = Expr.BinOp (Expr.true_, And, guard) in
+  let under path goal = Expr.BinOp (path, Impl, goal) in
+  let expected =
+    under Expr.true_ (typ guard BooleanType) ::
+    List.map (under path)
+      [ typ (Expr.int 1) IntType; typ (Expr.int 0) IntType;
+        Expr.UnOp (Not, BinOp (Expr.int 0, Equal, Expr.int 0));
+        typ xs ListType; typ (Expr.int 0) IntType;
+        Expr.BinOp (Expr.int 0, ILessThanEqual, Expr.int 0);
+        Expr.BinOp (Expr.int 0, ILessThan, UnOp (LstLen, xs));
+        typ rhs BooleanType ]
+  in
+  Alcotest.(check (list (testable Expr.pp Expr.equal)))
+    "guard first, then guarded division, bounds and Boolean result"
+    expected (List.rev !conditions)
+
+let nested_short_circuit () =
+  let b = Expr.LVar "#b" in
+  let outer = Expr.BinOp (Expr.true_, And, b) in
+  let dead = Expr.BinOp (outer, And, UnOp (Not, b)) in
+  let rhs = Expr.BinOp (Expr.PVar "missing", Equal, at) in
+  let expr = Expr.BinOp (b, Impl, BinOp (b, Or, rhs)) in
+  let queried = ref [] in
+  let proves condition =
+    queried := condition :: !queried;
+    Expr.equal condition (Expr.UnOp (Not, dead))
+  in
+  let require _ condition =
+    if not (Utils.Containers.SS.is_empty (Expr.pvars condition)) then
+      Alcotest.fail "dead read leaked into a parent obligation"
+  in
+  let prepared =
+    Domain.prepare ~mode:Total ~role:Assertion ~closed_entry:false
+      ~read:(fun _ -> Alcotest.fail "dead read") ~require ~proves ~evaluate:Fun.id expr
+  in
+  Alcotest.(check bool) "dead read removed from result" true
+    (Utils.Containers.SS.is_empty (Expr.pvars prepared));
+  Alcotest.(check (list (testable Expr.pp Expr.equal))) "whole path"
+    [ Expr.UnOp (Not, outer); Expr.UnOp (Not, dead) ] (List.rev !queried)
+
+exception Missing_read
+exception Invalid_domain
+
+let prepare ?(mode = Domain.Total) ?(role = Domain.Assertion)
+    ?(read = fun _ -> raise Missing_read)
+    ?(require = fun _ _ -> ()) ~proves expr =
+  Domain.prepare ~mode ~role ~closed_entry:false ~read ~require ~proves
+    ~evaluate:(fun _ -> Alcotest.fail "unexpected byte offset") expr
+
+let short_circuit_decisions () =
+  let rhs = Expr.PVar "missing" in
+  List.iter (fun (op, skip) ->
+      let run left dead =
+        let checked = ref false in
+        let require _ condition =
+          if not !checked then (
+            Alcotest.(check (testable Expr.pp Expr.equal)) "left type before query"
+              (Expr.BinOp (Expr.true_, Impl, typ left BooleanType)) condition;
+            checked := true)
+        in
+        let proves condition =
+          Alcotest.(check bool) "left type checked" true !checked;
+          let take = if op = BinOp.Or then Expr.UnOp (Not, left) else left in
+          Alcotest.(check (testable Expr.pp Expr.equal)) "branch polarity"
+            (Expr.UnOp (Not, BinOp (Expr.true_, And, take))) condition;
+          dead
+        in
+        prepare ~require ~proves (Expr.BinOp (left, op, rhs))
+      in
+      let result = run (Expr.bool skip) true in
+      Alcotest.(check (testable Expr.pp Expr.equal)) "skipped result"
+        (Expr.BinOp (Expr.bool skip, op, Expr.bool (op <> And))) result;
+      List.iter (fun left ->
+          Alcotest.check_raises "required or unknown path retains the read"
+            Missing_read (fun () -> ignore (run left false)))
+        [ Expr.bool (not skip); Expr.LVar "#unknown" ])
+    [ BinOp.And, false; Or, true; Impl, false ]
+
+let invalid_guard () =
+  let zero = Expr.int 0 in
+  let div = Expr.BinOp (Expr.int 1, IDiv, zero) in
+  let equal_zero e = Expr.BinOp (e, Equal, zero) in
+  let read = Expr.PVar "missing" in
+  let reject left expected =
+    let require _ goal =
+      if Expr.equal goal (Expr.BinOp (Expr.true_, Impl, expected)) then
+        raise Invalid_domain
+    in
+    let proves _ = Alcotest.fail "queried reachability before checking the guard" in
+    Alcotest.check_raises "left domain fails before read" Invalid_domain
+      (fun () -> ignore (prepare ~require ~proves (Expr.BinOp (left, Or, read))))
+  in
+  reject zero (typ zero BooleanType);
+  reject (equal_zero div) (Expr.UnOp (Not, equal_zero zero));
+  reject (equal_zero at) (Expr.BinOp (zero, ILessThan, UnOp (LstLen, xs)));
+  let expr = Expr.BinOp (Expr.LVar "#b", Or, read) in
+  Alcotest.check_raises "failed reduction supplies no type" Required_unknown
+    (fun () -> ignore (prepare ~require:(fun _ _ -> raise Required_unknown)
+      ~proves:(fun _ -> true) expr));
+  Alcotest.check_raises "failed reachability query cannot skip a read" Required_unknown
+    (fun () -> ignore (prepare ~proves:(fun _ -> raise Required_unknown) expr))
+
+let quantified_path () =
+  let b = Expr.LVar "#b" and bindings = [ "#b", Some Type.BooleanType ] in
+  let outer = Expr.BinOp (Expr.true_, And, b) in
+  let body = Expr.BinOp (b, Or, Expr.PVar "missing") in
+  let inside = Expr.BinOp (Expr.true_, And, UnOp (Not, b)) in
+  let close goal = Expr.BinOp (outer, Impl, ForAll (bindings, goal)) in
+  let dead = close (Expr.UnOp (Not, inside)) in
+  List.iter (fun quantify ->
+      (* Only the outer b is known true. The inner binder shadows it. *)
+      let expr = Expr.BinOp (b, Impl, quantify body) in
+      let queries = ref [] and checks = ref [] in
+      let proves goal =
+        queries := goal :: !queries;
+        Expr.equal goal (Expr.UnOp (Not, inside))
+      in
+      let require _ goal = checks := goal :: !checks in
+      Alcotest.check_raises "inner b may be false" Missing_read (fun () ->
+          ignore (prepare ~mode:Partial ~require ~proves expr));
+      Alcotest.(check (list (testable Expr.pp Expr.equal))) "scoped reachability"
+        [ Expr.UnOp (Not, outer); dead ] (List.rev !queries);
+      Alcotest.(check (testable Expr.pp Expr.equal)) "scoped type"
+        (close (Expr.BinOp (Expr.true_, Impl, typ b BooleanType))) (List.hd !checks);
+      (match prepare ~mode:Total ~proves:(fun _ -> false) expr with
+      | exception Domain.Unsupported _ -> ()
+      | _ -> Alcotest.fail "total fragment admitted a quantifier"))
+    [ (fun e -> Expr.ForAll (bindings, e)); (fun e -> Expr.Exists (bindings, e)) ]
+
+let quantified_skip () =
+  let b = Expr.LVar "#b" and bindings = [ "#b", Some Type.BooleanType ] in
+  let body = Expr.BinOp (b, Impl, BinOp (b, Or, PVar "missing")) in
+  let path = Expr.BinOp (BinOp (Expr.true_, And, b), And, UnOp (Not, b)) in
+  let dead =
+    Expr.BinOp (Expr.true_, Impl, ForAll (bindings, UnOp (Not, path)))
+  in
+  let result = prepare ~mode:Partial ~proves:(Expr.equal dead)
+      (Expr.Exists (bindings, body)) in
+  Alcotest.(check (testable Expr.pp Expr.equal)) "retain existential binder"
+    (Expr.Exists (bindings, BinOp (b, Impl, BinOp (b, Or, Expr.true_)))) result;
+  let offset = Expr.LVar "#offset" in
+  let lookup = Expr.BinOp (Expr.string "a", StrNth, offset) in
+  let expr = Expr.ForAll ([ "#offset", Some NumberType ], BinOp (lookup, Equal, lookup)) in
+  (* The byte-offset callback only knows the outer store. *)
+  match prepare ~mode:Partial ~proves:(fun _ -> false) expr with
+  | exception Domain.Unsupported _ -> ()
+  | _ -> Alcotest.fail "used a free store value as a quantified offset"
+
+let premise_and_argument () =
+  let b = Expr.LVar "#b" in
+  let e = Expr.BinOp (b, Or, Expr.false_) in
+  let call = Asrt.pred "P" [e] [] in
+  let obligations =
+    Totality.preserve_assertion_domains [Asrt.Pure e; call]
+    |> List.filter_map Asrt.as_definedness
+  in
+  Alcotest.(check bool) "retain both roles" true
+    (List.mem (true, e) obligations && List.mem (false, e) obligations);
+  let requirements role =
+    let goals = ref [] in
+    ignore (prepare ~role ~proves:(fun _ -> false)
+      ~require:(fun _ goal -> goals := goal :: !goals) e);
+    List.rev !goals
+  in
+  let value_goals = requirements Value in
+  let expected = value_goals @ [Expr.BinOp (Expr.true_, Impl, typ e BooleanType)] in
+  List.iter (fun role ->
+      Alcotest.(check (list (testable Expr.pp Expr.equal))) "Boolean requirement"
+        expected (requirements role))
+    [ Domain.Premise; Assertion ]
+
+let tests = tests @ List.map (fun (name, f) ->
+    Alcotest.test_case name `Quick (with_total f))
+  [ "guarded domain order without extra queries", guarded_operands;
+    "prepare only reachable reads", nested_short_circuit;
+    "short-circuit guard polarity and uncertainty", short_circuit_decisions;
+    "invalid guard before skipped read", invalid_guard;
+    "quantified paths respect shadowing", quantified_path;
+    "quantified skip preserves scope and isolates byte offsets", quantified_skip;
+    "same premise and predicate argument", premise_and_argument ]

@@ -56,251 +56,17 @@ let rank_decreases typ rank entry =
   | NumberType -> Expr.BinOp (rank, FLessThan, entry)
   | _ -> Expr.Lit (Bool false)
 
-(* Check operator domains before reduction can erase their results.
-   Proof values can contain symbolic identities; executable syntax cannot.
-   Short-circuit operands are required only on their evaluated paths. *)
+(* Retain the public checker and totality diagnostics. The domain rules
+   have no access to the verification configuration or the proof state. *)
+let check_domain ~mode ~role ~require ~proves ~evaluate expr =
+  try
+    Expression_domain.check ~mode ~role
+      ~closed_entry:!Config.Verification.closed_entry ~require ~proves ~evaluate expr
+  with Expression_domain.Unsupported message -> unsupported message
+
 let check_expression ?(proof = false) ~require ~proves ~evaluate expr =
-  let typ e t = Expr.BinOp (UnOp (TypeOf, e), Equal, Lit (Type t)) in
-  let nonnegative e = Expr.BinOp (Lit (Int Z.zero), ILessThanEqual, e) in
-  let length e = Expr.UnOp (LstLen, e) in
-  let bounded e =
-    Expr.BinOp (e, ILessThanEqual, Lit (Int (Z.of_int max_int)))
-  in
-  let unsupported_on_guard guard message =
-    if not (proves (Expr.UnOp (Not, guard))) then unsupported message
-  in
-  let rec check guard expr =
-    let need condition = require expr (Expr.BinOp (guard, Impl, condition)) in
-    let children xs = List.iter (check guard) xs in
-    match expr with
-    | Expr.Lit (Loc loc)
-      when !Config.Verification.closed_entry && Names.is_lloc_name loc ->
-        unsupported_on_guard guard
-          "closed entry cannot name a generated concrete location."
-    | Expr.Lit (Constant c) when Option.is_none (Literal.static_constant c) ->
-        unsupported_on_guard guard
-          "nondeterministic runtime constants need an explicit model."
-    | Expr.BinOp (left, ((And | Or | Impl) as op), right) ->
-        check guard left;
-        need (typ left BooleanType);
-        let condition = if op = Or then Expr.UnOp (Not, left) else left in
-        let branch = Expr.BinOp (guard, And, condition) in
-        (* Every required domain remains guarded. A supported expression does
-           not need a separate reachability query: its domain implications
-           suffice, including when the branch is dead. Only an unsupported
-           operation or a concrete-only bridge needs to establish deadness. *)
-        check branch right;
-        require expr (Expr.BinOp (branch, Impl, typ right BooleanType))
-    | BinOp (list, LstNth, index) ->
-        children [ list; index ];
-        List.iter need
-          [
-            typ list ListType;
-            typ index IntType;
-            nonnegative index;
-            Expr.BinOp (index, ILessThan, length list);
-          ]
-    | BinOp (value, LstRepeat, count) ->
-        children [ value; count ];
-        List.iter need [ typ count IntType; nonnegative count; bounded count ]
-    | UnOp ((Car | Cdr), list) ->
-        check guard list;
-        List.iter need
-          [
-            typ list ListType;
-            Expr.BinOp (Lit (Int Z.zero), ILessThan, length list);
-          ]
-    | LstSub (list, start, count) ->
-        children [ list; start; count ];
-        List.iter need
-          [
-            typ list ListType;
-            typ start IntType;
-            typ count IntType;
-            nonnegative start;
-            nonnegative count;
-            bounded start;
-            bounded count;
-            Expr.BinOp
-              (Expr.BinOp (start, IPlus, count), ILessThanEqual, length list);
-          ]
-    | BinOp (string, StrNth, index) ->
-        if not (proves (Expr.UnOp (Not, guard))) then (
-          children [ string; index ];
-          List.iter need
-            [
-              typ string StringType;
-              typ index NumberType;
-              Expr.UnOp (IsInt, index);
-              Expr.BinOp (Lit (Num 0.), FLessThanEqual, index);
-            ];
-          let offset =
-            match evaluate index with
-            | Expr.Lit (Num n) when Float.is_finite n && Float.is_integer n ->
-                Expr.Lit (Int (Z.of_float n))
-            | _ ->
-                unsupported
-                  "symbolic byte indexing needs a checked numeric/index bridge."
-          in
-          List.iter need
-            [
-              bounded offset;
-              Expr.BinOp
-                (offset, ILessThan, length (Expr.UnOp (StrToBytes, string)));
-            ])
-    | BinOp (left, (IDiv | IMod), right) ->
-        children [ left; right ];
-        List.iter need
-          [
-            typ left IntType;
-            typ right IntType;
-            Expr.UnOp (Not, Expr.BinOp (right, Equal, Lit (Int Z.zero)));
-          ]
-    | UnOp (op, e) -> (
-        check guard e;
-        match op with
-        | TypeOf -> ()
-        | Not | BoolToInt -> need (typ e BooleanType)
-        | IUnaryMinus | IntToNum -> need (typ e IntType)
-        | StrLen | StrToBytes | ToNumberOp -> need (typ e StringType)
-        | Utf16Len | Utf16ToNumber | Utf16Trim -> need (typ e Utf16Type)
-        | LstLen | LstRev | LstAllUtf16 -> need (typ e ListType)
-        | NumToInt ->
-            List.iter need
-              [
-                typ e NumberType;
-                Expr.BinOp (Lit (Num (-.Float.max_float)), FLessThanEqual, e);
-                Expr.BinOp (e, FLessThanEqual, Lit (Num Float.max_float));
-              ]
-        | SetToList ->
-            unsupported_on_guard guard "set expressions in executable code."
-        | Car | Cdr -> assert false
-        | FUnaryMinus
-        | BitwiseNot
-        | M_abs
-        | M_acos
-        | M_asin
-        | M_atan
-        | M_ceil
-        | M_cos
-        | M_exp
-        | M_floor
-        | M_log
-        | M_round
-        | M_sgn
-        | M_sin
-        | M_sqrt
-        | M_tan
-        | ToStringOp
-        | NumberToUtf16
-        | ToIntOp
-        | ToUint16Op
-        | ToInt32Op
-        | ToUint32Op
-        | IsInt
-        | M_isNaN -> need (typ e NumberType))
-    | BinOp (left, op, right) -> (
-        children [ left; right ];
-        let both t = List.iter need [ typ left t; typ right t ] in
-        match op with
-        | Equal | ValueEqual -> ()
-        | IPlus
-        | IMinus
-        | ITimes
-        | ILessThan
-        | ILessThanEqual
-        | BitwiseAnd
-        | BitwiseOr
-        | BitwiseXor
-        | BitwiseAndL
-        | BitwiseOrL
-        | BitwiseXorL -> both IntType
-        | LeftShift
-        | SignedRightShift
-        | UnsignedRightShift
-        | LeftShiftL
-        | SignedRightShiftL
-        | UnsignedRightShiftL ->
-            both IntType;
-            unsupported_on_guard guard
-              "integer shift domains are not yet checked."
-        | StrCat | StrLess -> both StringType
-        | Utf16Cat | Utf16Less -> both Utf16Type
-        | Utf16Nth | Utf16CodeUnit ->
-            List.iter need
-              [
-                typ left Utf16Type;
-                typ right NumberType;
-                Expr.UnOp (IsInt, right);
-                Expr.BinOp (Lit (Num 0.), FLessThanEqual, right);
-                Expr.BinOp
-                  (UnOp (NumToInt, right), ILessThan, UnOp (Utf16Len, left));
-              ]
-        | FPlus
-        | FMinus
-        | FTimes
-        | FDiv
-        | FMod
-        | FLessThan
-        | FLessThanEqual
-        | BitwiseAndF
-        | BitwiseOrF
-        | BitwiseXorF
-        | LeftShiftF
-        | SignedRightShiftF
-        | UnsignedRightShiftF
-        | M_atan2
-        | M_pow -> both NumberType
-        | KeyInsertIndex -> List.iter need [ typ left ListType; typ right Utf16Type ]
-        | LstContains ->
-            need (typ left ListType);
-            need (Expr.UnOp (Not, typ right SetType))
-        | SetMem when proof -> need (typ right SetType)
-        | (SetSub | SetDiff) when proof -> both SetType
-        | SetMem | SetSub | SetDiff ->
-            unsupported_on_guard guard "set expressions in executable code."
-        | And | Or | Impl | LstNth | LstRepeat | StrNth | IDiv | IMod ->
-            assert false)
-    | NOp (Utf16Sub, [ string; start; count ]) when proof ->
-        children [ string; start; count ];
-        List.iter need
-          [ typ string Utf16Type; typ start IntType; typ count IntType;
-            nonnegative start; nonnegative count;
-            Expr.BinOp (Expr.BinOp (start, IPlus, count), ILessThanEqual,
-              Expr.UnOp (Utf16Len, string)) ]
-    | NOp (Utf16Sub, _) ->
-        unsupported_on_guard guard
-          "UTF-16 slicing is a three-argument proof expression only."
-    | NOp (LstInsert, [ xs; i; v ]) ->
-        children [ xs; i; v ];
-        List.iter need [ typ xs ListType; typ i IntType;
-          Expr.BinOp (Lit (Int Z.zero), ILessThanEqual, i);
-          Expr.BinOp (i, ILessThanEqual, UnOp (LstLen, xs));
-          Expr.UnOp (Not, typ v SetType) ]
-    | NOp (LstInsert, _) -> unsupported_on_guard guard "list insertion requires exactly three arguments."
-    | NOp (LstCat, xs) ->
-        children xs;
-        List.iter (fun x -> need (typ x ListType)) xs
-    | NOp (SetUnion, xs) when proof ->
-        children xs;
-        List.iter (fun x -> need (typ x SetType)) xs
-    | ESet xs when proof -> children xs
-    | EList xs -> children xs
-    | Lit _ | PVar _ -> ()
-    | (LVar _ | ALoc _) when proof -> ()
-    | NOp _
-    | ESet _
-    | ConstructorApp _
-    | FuncApp _
-    | LVar _
-    | ALoc _
-    | ForAll _
-    | Exists _
-    | Cases _ ->
-        unsupported_on_guard guard
-          "logical-only expressions in executable code."
-  in
-  check (Expr.Lit (Bool true)) expr
+  check_domain ~mode:(if proof then Total else Executable) ~role:Value
+    ~require ~proves ~evaluate expr
 
 (* Optional provenance must not render a whole fact or interrupt the check. *)
 let production_fact_excerpt e =
@@ -379,10 +145,11 @@ let check_assertion_production ~evaluate ~assertion ~assume state a =
         else if Expr.equal condition Expr.false_ then false
         else raise (Pending_domain e)
       in
-      check_expression ~proof:true ~proves ~evaluate:(evaluate state)
+      check_domain ~mode:Total ~role:(if fact then Premise else Value)
+        ~proves ~evaluate:(evaluate state)
         ~require:(fun partial condition ->
           if not (proves condition) then raise (Pending_domain partial))
-        (if fact then Expr.UnOp (Not, e) else e)
+        e
     in
     (* Already established value domains need no extra facts. Check against
        the current state before assuming a final batch into the disposable
