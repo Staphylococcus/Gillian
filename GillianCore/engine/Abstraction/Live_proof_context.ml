@@ -159,11 +159,59 @@ module Make (State : SState.S) = struct
             if exclude () then Unreachable
             else Unresolved "no proof of exclusion")
       in
+      let discharge local model goal =
+        match reduce local gamma (local_bound local goal) with
+        | Lit (Bool true) -> Established
+        | reduced ->
+            (* A false consequent makes the required proof itself an
+                 exclusion. No other successful implication permits omission. *)
+            let impossible = Expr.equal reduced Expr.false_ in
+            let required =
+              if Expr.equal guard Expr.true_ then reduced
+              else if impossible then Expr.negate guard
+              else Expr.BinOp (guard, Impl, reduced)
+            in
+            if prove ?on_model:model required then
+              if impossible then Unreachable else Established
+            else Rejected (Fmt.str "Required condition %a" Expr.pp goal)
+        | exception ((Reduction.ReductionException _ | Division_by_zero) as exn)
+          -> if exclude () then Unreachable else raise exn
+      in
       if Expr.equal guard Expr.false_ then Unreachable
       else
         match request.goal with
         | Omit -> omission ()
-        | Domain goal -> (
+        | Index index -> (
+            let local = path_facts pfs gamma guard in
+            let apply = subst#visit_expr env in
+            let index =
+              Index_domain.
+                {
+                  index with
+                  source = apply index.source;
+                  index = apply index.index;
+                }
+            in
+            let exception Stop of domain outcome in
+            let require goal =
+              match discharge local on_model goal with
+              | Established -> ()
+              | outcome -> raise (Stop outcome)
+            in
+            let sufficient goal =
+              match discharge local None goal with
+              | Established -> true
+              | Rejected _ -> false
+              | outcome -> raise (Stop outcome)
+            in
+            match
+              Index_domain.prove ~facts:local ~reduce:(reduce local gamma)
+                ~require ~sufficient index
+            with
+            | Ok () -> Established
+            | Error reason -> Unresolved reason
+            | exception Stop outcome -> outcome)
+        | Domain goal ->
             (* Check-only traversal has no read callback. Substitution would
              force a missing binding, so ask before reading it. *)
             let unsafe_read =
@@ -182,23 +230,7 @@ module Make (State : SState.S) = struct
             else
               let goal = subst#visit_expr env goal in
               let local = path_facts pfs gamma guard in
-              match reduce local gamma (local_bound local goal) with
-              | Lit (Bool true) -> Established
-              | reduced ->
-                  (* A false consequent makes the required proof itself an
-                 exclusion. No other successful implication permits omission. *)
-                  let impossible = Expr.equal reduced Expr.false_ in
-                  let required =
-                    if Expr.equal guard Expr.true_ then reduced
-                    else if impossible then Expr.negate guard
-                    else Expr.BinOp (guard, Impl, reduced)
-                  in
-                  if prove ?on_model required then
-                    if impossible then Unreachable else Established
-                  else Rejected (Fmt.str "Required condition %a" Expr.pp goal)
-              | exception
-                  ((Reduction.ReductionException _ | Division_by_zero) as exn)
-                -> if exclude () then Unreachable else raise exn)
+              discharge local on_model goal
     in
     { answer = (fun request -> resolve (fun () -> answer request)) }
 

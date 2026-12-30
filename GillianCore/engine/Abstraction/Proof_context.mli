@@ -25,7 +25,11 @@ val exclusion : path -> Expr.t
 
 type domain
 type omission
-type _ goal = Domain : Expr.t -> domain goal | Omit : omission goal
+type _ goal =
+  | Domain : Expr.t -> domain goal
+  | Index : Index_domain.t -> domain goal
+      (** Resolve a partial proof offset after capture-safe store substitution. *)
+  | Omit : omission goal
 
 (** On [Unresolved], leave an optional check pending. An unresolved required
     check blocks proof. Neither result permits omission. *)

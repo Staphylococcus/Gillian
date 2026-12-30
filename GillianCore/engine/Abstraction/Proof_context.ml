@@ -24,7 +24,10 @@ let exclusion path = close path (Expr.UnOp (Not, path.guard))
 
 type domain
 type omission
-type _ goal = Domain : Expr.t -> domain goal | Omit : omission goal
+type _ goal =
+  | Domain : Expr.t -> domain goal
+  | Index : Index_domain.t -> domain goal
+  | Omit : omission goal
 type necessity = Optional | Required
 
 type 'a request = {
@@ -50,6 +53,8 @@ let obligation : type a. a request -> Expr.t =
  fun r ->
   match r.goal with
   | Domain goal -> close r.path (Expr.BinOp (r.path.guard, Impl, goal))
+  | Index index ->
+      close r.path (Expr.BinOp (r.path.guard, Impl, Index_domain.obligation index))
   | Omit -> exclusion r.path
 
 let ask context request = { request; outcome = context.answer request }

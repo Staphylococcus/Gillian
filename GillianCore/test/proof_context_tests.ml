@@ -27,6 +27,7 @@ let compare_evidence check guarded excluded =
           Alcotest.check expr "full guarded bound" guarded (obligation r);
           match r.goal with
           | Domain _ -> Established
+          | Index _ -> Alcotest.fail "extra index request"
           | Omit -> Alcotest.fail "extra request");
     }
   in
@@ -125,6 +126,7 @@ let harmless_guard () =
     incr calls;
     match r.goal with
     | Omit -> Alcotest.fail "extra reachability request"
+    | Index _ -> Alcotest.fail "extra index request"
     | Domain _ ->
         Alcotest.check expr "retain numeric guard"
           (Expr.BinOp (BinOp (Expr.true_, And, condition), Impl, boolean))

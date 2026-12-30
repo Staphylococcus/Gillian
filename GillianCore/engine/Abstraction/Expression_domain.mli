@@ -18,8 +18,9 @@ exception Unsupported of string
 exception Check_failed : 'a Proof_context.decision -> exn
 exception Unreachable_path
 
-(** Check domains under the complete path. [evaluate] resolves nonliteral
-    byte offsets. Both traversals propagate callback exceptions. *)
+(** Check domains under the complete path. Partial proofs pass nonliteral
+    string offsets to the proof context. Other modes use [evaluate] for
+    concrete byte offsets. Both traversals propagate callback exceptions. *)
 val check :
   ?loc:Location.t ->
   mode:mode ->
