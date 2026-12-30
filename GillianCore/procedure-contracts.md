@@ -171,6 +171,27 @@ cover two diagnostic boundaries in the regression matrix.
 | V6 · Scope after reduction | Require the exact public scope list in every source POST. Unfolding may decompose or simplify that list. Check that the witness survives in each remaining alternative. A new raw case still needs the exact list, even if it shares a witness with a previously checked case. |
 | V7 · Input names | Report the first mismatched position, counting from one, and both names. Use `<missing>` for an absent slot. For an illegal `raw_args` name or a surplus input in the body, identify that input. Retain the original zero-based case number and PRE location. |
 
+### Expression domains in procedure assertions
+
+[Expression_domain](engine/Abstraction/Expression_domain.mli) owns operand
+order, path conditions, type requirements and definedness. For AND, OR and
+implication, first check the left operand and its Boolean type under the
+enclosing path. The right operand needs the left side to be false for OR
+and true for AND and implication. Preserve every enclosing guard.
+
+- `check` emits guarded obligations. [Totality](engine/Abstraction/Totality.ml)
+  uses this path to retain existing solver calls and diagnostic order.
+  The producer may assume a PRE premise only after checking its domain.
+  An identical predicate argument remains a value.
+- `prepare` also checks program reads and returns an expression for the
+  current proof context. Only a proof that the entire path is unreachable
+  permits skipping a read or operation. Under either quantifier, that proof
+  must cover every valuation. Keep outer guards outside shadowing binders.
+  Total proofs retain their existing restrictions on quantified expressions.
+
+ROA-6856 tests these rules directly. ROA-6858 owns adoption of `prepare`
+by normalization, body assertions and postcondition matching.
+
 ### Argument count and result at a call
 
 [Body execution](engine/general_semantics/general/g_interpreter.ml) binds
