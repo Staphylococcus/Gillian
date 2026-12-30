@@ -218,6 +218,23 @@ and true for AND and implication. Preserve every enclosing guard.
 ROA-6856 tests these rules directly. ROA-6858 owns adoption of `prepare`
 by normalization, body assertions and postcondition matching.
 
+### Evidence for guarded operations
+
+[Proof_context](engine/Abstraction/Proof_context.mli) defines the handoff
+between traversal (ROA-6867) and proof state (ROA-6869). ROA-6873 introduces
+the contract and [controlled tests](test/proof_context_tests.ml) only.
+
+For `b ==> defined(E)`, a context can establish the implication even when
+it knows nothing about whether execution reaches `E`. `Established` lets
+traversal continue checking under `b`. Only `Unreachable` permits traversal
+to omit `E` and keep its value out of parent obligations. The context must
+prove that the full path excludes every valuation, including under an
+existential. Each decision belongs to its original request.
+
+`Rejected` reports a failure at the original operation. `Unresolved`
+leaves an optional check pending and blocks a required proof. Neither
+outcome justifies skipping an operand.
+
 ### Argument count and result at a call
 
 [Body execution](engine/general_semantics/general/g_interpreter.ml) binds

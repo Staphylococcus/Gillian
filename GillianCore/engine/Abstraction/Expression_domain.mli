@@ -1,11 +1,11 @@
 (** Operator domains shared by execution and assertion checking. Callers
     supply the store, proof context and policy for reporting failures. *)
 
-type mode = Executable | Total | Partial
+type mode = Proof_context.mode = Executable | Total | Partial
 (** Executable syntax excludes symbolic identities. Both proof modes admit
     them. Only partial assertion preparation can enter quantifiers. *)
 
-type role = Value | Premise | Assertion
+type role = Proof_context.role = Value | Premise | Assertion
 (** Premises and assertions must be Boolean. Only the producer may assume a
     checked premise. A predicate argument remains a value even if the same
     syntax also occurs as a premise. *)

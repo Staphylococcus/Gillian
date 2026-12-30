@@ -17,6 +17,7 @@ let test_suites : unit Alcotest.test list =
     ("Sufficient entailment", Entailment.tests);
     ("Predicate matching", Predicate_matching.tests);
     ("Postconditions", Postconditions.tests);
+    ("Proof context", Proof_context_tests.tests);
     ("Assertion domains", Assertion_domains.tests);
     ("Linked program capture", Linked_program_capture.tests);
     ("List normalization", List_normalization.tests);
