@@ -585,10 +585,30 @@ let tests = tests @
      (with_total simplification_false_local_pair)]
 
 module Domain = Engine.Expression_domain
+module Proof = Engine.Proof_context
+
+let controlled ?(proves = fun _ -> Alcotest.fail "redundant reachability request")
+    (respond : Proof.domain Proof.request -> Expr.t -> Proof.domain Proof.outcome) =
+  let answer : type a. a Proof.request -> a Proof.outcome =
+   fun request ->
+    match request.goal with
+    | Omit ->
+        Alcotest.(check bool) "optional exclusion" true (request.necessity = Optional);
+        if proves (Proof.obligation request) then Unreachable else Unresolved "unknown"
+    | Domain goal ->
+        Alcotest.(check bool) "mandatory domain" true (request.necessity = Required);
+        respond request goal
+  in
+  Proof.{ answer }
+
+let observe ~require ~proves =
+  controlled ~proves (fun request _ ->
+      require request.operation (Proof.obligation request);
+      Proof.Established)
 
 let guarded_operands () =
   let guard = Expr.LVar "#b" in
-  let div = Expr.BinOp (Expr.int 1, IDiv, Expr.int 0) in
+  let div = Expr.BinOp (Expr.int 1, IDiv, index) in
   let rhs = Expr.BinOp (div, Equal, at) in
   let expression = Expr.BinOp (guard, Impl, rhs) in
   let conditions = ref [] in
@@ -600,40 +620,45 @@ let guarded_operands () =
   let expected =
     under Expr.true_ (typ guard BooleanType) ::
     List.map (under path)
-      [ typ (Expr.int 1) IntType; typ (Expr.int 0) IntType;
-        Expr.UnOp (Not, BinOp (Expr.int 0, Equal, Expr.int 0));
+      [ typ (Expr.int 1) IntType; typ index IntType;
+        Expr.UnOp (Not, BinOp (index, Equal, Expr.int 0));
         typ xs ListType; typ (Expr.int 0) IntType;
         Expr.BinOp (Expr.int 0, ILessThanEqual, Expr.int 0);
         Expr.BinOp (Expr.int 0, ILessThan, UnOp (LstLen, xs));
         typ rhs BooleanType ]
   in
-  Alcotest.(check (list (testable Expr.pp Expr.equal)))
-    "guard first, then guarded division, bounds and Boolean result"
-    expected (List.rev !conditions)
+  let check_conditions () =
+    Alcotest.(check (list (testable Expr.pp Expr.equal)))
+      "guard first, then guarded division, bounds and Boolean result"
+      expected (List.rev !conditions)
+  in
+  check_conditions ();
+  conditions := [];
+  ignore (Domain.prepare ~mode:Total ~role:Value ~closed_entry:false
+    ~read:unexpected ~evaluate:unexpected
+    ~context:(observe ~proves:unexpected
+      ~require:(fun _ goal -> conditions := goal :: !conditions)) expression);
+  check_conditions ()
 
 let nested_short_circuit () =
   let b = Expr.LVar "#b" in
-  let outer = Expr.BinOp (Expr.true_, And, b) in
-  let dead = Expr.BinOp (outer, And, UnOp (Not, b)) in
   let rhs = Expr.BinOp (Expr.PVar "missing", Equal, at) in
-  let expr = Expr.BinOp (b, Impl, BinOp (b, Or, rhs)) in
-  let queried = ref [] in
-  let proves condition =
-    queried := condition :: !queried;
-    Expr.equal condition (Expr.UnOp (Not, dead))
-  in
+  let proves _ = Alcotest.fail "local contradiction needs no query" in
   let require _ condition =
     if not (Utils.Containers.SS.is_empty (Expr.pvars condition)) then
       Alcotest.fail "dead read leaked into a parent obligation"
   in
-  let prepared =
-    Domain.prepare ~mode:Total ~role:Assertion ~closed_entry:false
-      ~read:(fun _ -> Alcotest.fail "dead read") ~require ~proves ~evaluate:Fun.id expr
-  in
-  Alcotest.(check bool) "dead read removed from result" true
-    (Utils.Containers.SS.is_empty (Expr.pvars prepared));
-  Alcotest.(check (list (testable Expr.pp Expr.equal))) "whole path"
-    [ Expr.UnOp (Not, outer); Expr.UnOp (Not, dead) ] (List.rev !queried)
+  let both = Expr.BinOp (b, And, LVar "#c") in
+  List.iter (fun (outer, inner) ->
+      let expr = Expr.BinOp (outer, Impl, BinOp (inner, Or, rhs)) in
+      let prepared =
+        Domain.prepare ~mode:Total ~role:Assertion ~closed_entry:false
+          ~read:(fun _ -> Alcotest.fail "dead read")
+          ~context:(observe ~require ~proves) ~evaluate:Fun.id expr
+      in
+      Alcotest.(check bool) "dead read removed from result" true
+        (Utils.Containers.SS.is_empty (Expr.pvars prepared)))
+    [b, b; both, b; both, both]
 
 exception Missing_read
 exception Invalid_domain
@@ -641,8 +666,56 @@ exception Invalid_domain
 let prepare ?(mode = Domain.Total) ?(role = Domain.Assertion)
     ?(read = fun _ -> raise Missing_read)
     ?(require = fun _ _ -> ()) ~proves expr =
-  Domain.prepare ~mode ~role ~closed_entry:false ~read ~require ~proves
+  Domain.prepare ~mode ~role ~closed_entry:false ~read ~context:(observe ~require ~proves)
     ~evaluate:(fun _ -> Alcotest.fail "unexpected byte offset") expr
+
+let ordinary_guard () =
+  let x = Expr.PVar "x" in
+  let guard = Expr.BinOp (UnOp (IntToNum, x), FLessThan, Expr.num 3.) in
+  let expr = Expr.BinOp (guard, Impl, Expr.true_) in
+  let under goal = Expr.BinOp (Expr.true_, Impl, goal) in
+  let path = Expr.BinOp (Expr.true_, And, guard) in
+  let expected =
+    [under (typ x IntType); under (typ (Expr.UnOp (IntToNum, x)) NumberType);
+     under (typ (Expr.num 3.) NumberType); under (typ guard BooleanType);
+     Expr.BinOp (path, Impl, typ Expr.true_ BooleanType); under (typ expr BooleanType)]
+  in
+  let unexpected _ = Alcotest.fail "ordinary branch requested reachability or evaluation" in
+  List.iter (fun mode ->
+      let goals = ref [] in
+      let require _ goal = goals := goal :: !goals in
+      let context = observe ~require ~proves:unexpected in
+      let verify () =
+        Alcotest.(check (list (testable Expr.pp Expr.equal))) "guarded order"
+          expected (List.rev !goals);
+        goals := []
+      in
+      Domain.check ~mode ~role:Assertion ~closed_entry:false ~context ~evaluate:unexpected expr;
+      verify ();
+      let result = Domain.prepare ~mode ~role:Assertion ~closed_entry:false
+          ~is_bound:(String.equal "x") ~read:unexpected ~context ~evaluate:unexpected expr in
+      Alcotest.(check (testable Expr.pp Expr.equal)) "preserve assertion" expr result;
+      verify ())
+    [Domain.Partial; Total]
+
+let available_read () =
+  let x = Expr.PVar "x" in
+  let rhs = Expr.BinOp (x, Equal, x) in
+  let expr = Expr.BinOp (Expr.LVar "#b", And, rhs) in
+  let run ~is_bound ~read ~proves =
+    Domain.prepare ~mode:Partial ~role:Assertion ~closed_entry:false
+      ~is_bound ~read ~context:(observe ~proves ~require:(fun _ _ -> ()))
+      ~evaluate:Fun.id expr
+  in
+  let unexpected _ = Alcotest.fail "already available read" in
+  let result = run ~is_bound:(String.equal "x") ~read:unexpected ~proves:unexpected in
+  Alcotest.(check (testable Expr.pp Expr.equal)) "keep available reads" expr result;
+  let events = ref [] in
+  let proves _ = events := "query" :: !events; false in
+  let read name = events := name :: !events in
+  ignore (run ~is_bound:(fun _ -> false) ~read ~proves);
+  Alcotest.(check (list string)) "one path decision, both required reads"
+    ["query"; "x"; "x"] (List.rev !events)
 
 let short_circuit_decisions () =
   let rhs = Expr.PVar "missing" in
@@ -656,6 +729,7 @@ let short_circuit_decisions () =
             checked := true)
         in
         let proves condition =
+          (match left with Lit (Bool _) -> Alcotest.fail "literal guard query" | _ -> ());
           Alcotest.(check bool) "left type checked" true !checked;
           let take = if op = BinOp.Or then Expr.UnOp (Not, left) else left in
           Alcotest.(check (testable Expr.pp Expr.equal)) "branch polarity"
@@ -665,6 +739,7 @@ let short_circuit_decisions () =
         prepare ~require ~proves (Expr.BinOp (left, op, rhs))
       in
       let result = run (Expr.bool skip) true in
+      ignore (run (Expr.LVar "#dead") true);
       Alcotest.(check (testable Expr.pp Expr.equal)) "skipped result"
         (Expr.BinOp (Expr.bool skip, op, Expr.bool (op <> And))) result;
       List.iter (fun left ->
@@ -697,6 +772,384 @@ let invalid_guard () =
   Alcotest.check_raises "failed reachability query cannot skip a read" Required_unknown
     (fun () -> ignore (prepare ~proves:(fun _ -> raise Required_unknown) expr))
 
+let forced_operands () =
+  let b = Expr.LVar "#b" and c = Expr.LVar "#c" in
+  let outer = Expr.BinOp (Expr.true_, And, b) in
+  let path = Expr.BinOp (outer, And, UnOp (Not, c)) in
+  let dead = Expr.UnOp (Not, path) in
+  let guarded rhs = Expr.BinOp (b, Impl, BinOp (c, Or, rhs)) in
+  let offset = Expr.LVar "#offset" in
+  let byte = Expr.BinOp (Expr.string "a", StrNth, offset) in
+  let shift = Expr.BinOp (Expr.int 1, LeftShift, Expr.int 1) in
+  let read = Expr.PVar "missing" in
+  List.iter (fun operand ->
+      let queries = ref [] in
+      let proves goal = queries := goal :: !queries; Expr.equal goal dead in
+      let rhs = Expr.BinOp (operand, Equal, operand) in
+      let require _ goal =
+        if Utils.Containers.SS.mem "#offset" (Expr.lvars goal) then
+          Alcotest.fail "skipped byte index reached the proof context"
+      in
+      let prepared = prepare ~require ~proves (guarded rhs) in
+      Alcotest.(check (testable Expr.pp Expr.equal)) "remove the entire skipped RHS"
+        (guarded Expr.true_) prepared;
+      Alcotest.(check (list (testable Expr.pp Expr.equal))) "only the needed path"
+        [dead] (List.rev !queries))
+    [read; byte; shift];
+  (match prepare ~proves:(fun _ -> false) (guarded (Expr.BinOp (shift, Equal, shift))) with
+  | exception Domain.Unsupported _ -> ()
+  | _ -> Alcotest.fail "reachable shift lost its restriction");
+  let literal = Expr.BinOp (Expr.string "a", StrNth, Expr.num 0.) in
+  let expr = guarded (Expr.BinOp (literal, Equal, literal)) in
+  let unexpected _ = Alcotest.fail "literal offset requested a proof or evaluation" in
+  ignore (prepare ~proves:unexpected expr);
+  Domain.check ~mode:Total ~role:Assertion ~closed_entry:false
+    ~context:(observe ~require:(fun _ _ -> ()) ~proves:unexpected)
+    ~evaluate:unexpected expr
+
+(* Drive the traversal without reduction or entailment. The proof context
+   alone decides whether a successful implication excludes its path. *)
+let source = Utils.Location.{ none with loc_source = "guard.gil" }
+let same_expr = Alcotest.check (Alcotest.testable Expr.pp Expr.equal)
+
+let both_traversals ?(role = Domain.Assertion) mode expression test =
+  let evaluate _ = Alcotest.fail "unexpected evaluation" in
+  let read _ = Alcotest.fail "unexpected read" in
+  test (fun context _ ->
+      Domain.check ~mode ~role ~loc:source ~closed_entry:false
+        ~context ~evaluate expression);
+  test (fun context expected ->
+      let result = Domain.prepare ~mode ~role ~loc:source ~closed_entry:false
+          ~read ~context ~evaluate expression in
+      same_expr "prepared result" expected result)
+
+let guarded_invalid_operations () =
+  let b = Expr.LVar "#b" in
+  let guard = Expr.BinOp (Expr.true_, And, b) in
+  let guarded body = Expr.BinOp (b, Impl, body) in
+  let omitted = guarded Expr.true_ in
+  let test operation goal body =
+    let expr = guarded body in
+    List.iter (fun mode ->
+      both_traversals mode expr (fun run ->
+        let exercise outcome =
+          let left = ref false and seen = ref false and parent = ref false in
+          let context = controlled (fun request condition ->
+              Alcotest.(check bool) "original context" true
+                (request.mode = mode && request.role = Assertion && request.loc = Some source);
+              if not !left then (
+                same_expr "left type first" (typ b BooleanType) condition;
+                same_expr "unconditional left" Expr.true_ request.path.guard;
+                left := true;
+                Proof.Established)
+              else if !seen then (
+                same_expr "only the enclosing type remains" (typ omitted BooleanType) condition;
+                same_expr "enclosing guard" Expr.true_ request.path.guard;
+                Alcotest.(check bool) "one parent" false !parent;
+                parent := true;
+                Established)
+              else (
+                same_expr "entire right path" guard request.path.guard;
+                if Expr.equal condition goal && Expr.equal operation request.operation
+                then (seen := true; outcome)
+                else Established))
+          in
+          match run context omitted with
+          | () ->
+              Alcotest.(check bool) "omit only after exclusion" true
+                (outcome = Unreachable && !seen && !parent)
+          | exception Domain.Check_failed decision ->
+              same_expr "origin" operation decision.request.operation;
+              Alcotest.(check bool) "preserve failure location" true
+                (decision.request.loc = Some source && !seen && not !parent);
+              (match outcome, decision.outcome with
+              | Rejected expected, Rejected reason
+              | Unresolved expected, Unresolved reason ->
+                  Alcotest.(check string) "preserve reason" expected reason
+              | _ -> Alcotest.fail "changed the proof outcome")
+        in
+        List.iter exercise [Proof.Unreachable; Rejected "live"; Unresolved "unknown"]))
+      [Domain.Partial; Total]
+  in
+  let number op goal = test op goal (Expr.BinOp (UnOp (IntToNum, op), Equal, Expr.num 1.)) in
+  let length e = Expr.UnOp (LstLen, e) in
+  let below i list = Expr.BinOp (i, ILessThan, length list) in
+  let zero = Expr.zero_i and one = Expr.int 1 in
+  let list = Expr.EList [zero] and empty = Expr.EList [] in
+  let string = Expr.string "a" in
+  let offset = Expr.int_z (Z.of_string "9007199254740991") in
+  List.iter (fun index ->
+      let byte = Expr.BinOp (string, StrNth, index) in
+      test byte (below offset (Expr.UnOp (StrToBytes, string)))
+        (Expr.BinOp (byte, Equal, Expr.string "x")))
+    [Expr.Lit (Constant MaxSafeInteger); Expr.num 9007199254740991.];
+  let bad_byte = Expr.BinOp (string, StrNth, one) in
+  test bad_byte (typ one NumberType)
+    (Expr.BinOp (length (Expr.EList [bad_byte]), Equal, one));
+  let source = Expr.LVar "#str" in
+  let byte = Expr.BinOp (source, StrNth, Expr.num 0.) in
+  let body = Expr.BinOp (byte, ValueEqual, byte) in
+  let is_string = typ source StringType in
+  let bound = below zero (Expr.UnOp (StrToBytes, source)) in
+  test byte is_string body;
+  test byte (Expr.BinOp (is_string, Impl, bound)) body;
+  number (Expr.BinOp (list, LstNth, Expr.int 4)) (below (Expr.int 4) list);
+  number (Expr.UnOp (Car, empty)) (below zero empty);
+  number at (below zero xs);
+  List.iter (fun (op, goal) ->
+      test op goal (Expr.BinOp (length op, Equal, zero)))
+    [Expr.UnOp (Cdr, empty), below zero empty;
+     Expr.LstSub (list, zero, Expr.int 3),
+       Expr.BinOp (BinOp (zero, IPlus, Expr.int 3), ILessThanEqual, length list);
+     Expr.BinOp (zero, LstRepeat, Expr.int (-1)),
+       Expr.BinOp (zero, ILessThanEqual, Expr.int (-1))];
+  List.iter (fun op ->
+      List.iter (fun divisor ->
+          number (Expr.BinOp (one, op, divisor))
+            (Expr.UnOp (Not, BinOp (divisor, Equal, zero))))
+        [zero; Expr.BinOp (one, IMinus, one); Expr.BinOp (one, IDiv, Expr.int 2);
+         length empty; Expr.BinOp (LVar "#x", IMinus, LVar "#x")])
+    [BinOp.IDiv; IMod];
+  let boolean = Expr.BinOp (one, Equal, one) in
+  number (Expr.BinOp (one, IDiv, boolean)) (typ boolean IntType);
+  let inner = Expr.BinOp (one, Or, Expr.true_) in
+  test inner (typ one BooleanType) inner
+
+let symbolic_empty_list () =
+  let b = Expr.LVar "#b" in
+  let body = Expr.BinOp (UnOp (IntToNum, at), Equal, Expr.num 1.) in
+  let bound = Expr.BinOp (Expr.zero_i, ILessThan, UnOp (LstLen, xs)) in
+  let guarded x = Expr.BinOp (b, Impl, x) in
+  let path = Expr.BinOp (Expr.true_, And, b) in
+  (* The same list read under opposite guards must receive independent
+     answers, even when both branches belong to one strict parent. *)
+  let expr = Expr.BinOp (guarded body, Equal, BinOp (b, Or, body)) in
+  let expected = Expr.BinOp (guarded Expr.true_, Equal, BinOp (b, Or, body)) in
+  both_traversals Partial expr (fun run ->
+      let paths = ref [] and parent = ref false in
+      let context = controlled (fun request goal ->
+          let guard = request.path.guard in
+          if Expr.equal goal bound then (
+            paths := guard :: !paths;
+            if Expr.equal guard path then Proof.Unreachable else Established)
+          else (
+            if !paths <> [] && Expr.equal guard path
+               && Utils.Containers.SS.mem "#domain_xs" (Expr.lvars goal)
+            then Alcotest.fail "dead symbolic lookup reached parent";
+            if Expr.equal goal (typ expected BooleanType) then parent := true;
+            Established))
+      in
+      run context expected;
+      Alcotest.(check (list (testable Expr.pp Expr.equal))) "sibling guards"
+        [path; Expr.BinOp (Expr.true_, And, UnOp (Not, b))] (List.rev !paths);
+      Alcotest.(check bool) "safe parent obligation" true !parent)
+
+let scoped_outcomes () =
+  let b = Expr.LVar "#b" and bindings = [ "#b", Some Type.BooleanType ] in
+  let inside = Expr.BinOp (Expr.true_, And, UnOp (Not, b)) in
+  let outer = Expr.BinOp (Expr.true_, And, b) in
+  let lookup = Expr.BinOp (at, Equal, Expr.zero_i) in
+  let bound = Expr.BinOp (Expr.zero_i, ILessThan, UnOp (LstLen, xs)) in
+  let body rhs = Expr.BinOp (b, Or, rhs) in
+  List.iter (fun (kind, quantify) ->
+      let assertion rhs = Expr.BinOp (b, Impl, quantify (body rhs)) in
+      both_traversals ~role:Premise Partial (assertion lookup) (fun run ->
+          let saw_bound = ref false and saw_body = ref false in
+          let context = controlled (fun request goal ->
+              Alcotest.(check bool) "keep premise role" true (request.role = Premise);
+              if Expr.equal goal bound then (
+                saw_bound := true;
+                Alcotest.(check bool) "preserve quantifier" true
+                  (request.path.scope = [{ outer; quantifier = kind; bindings }]);
+                same_expr "outer guard outside the shadowing binder"
+                  (Expr.BinOp (outer, Impl, ForAll (bindings, BinOp (inside, Impl, bound))))
+                  (Proof.obligation request);
+                Proof.Unreachable)
+              else (
+                if Expr.equal request.operation (body lookup)
+                   && Expr.equal goal (typ (body Expr.true_) BooleanType)
+                then saw_body := true;
+                Established))
+          in
+          run context (assertion Expr.true_);
+          Alcotest.(check bool) "inner skip preserves body requirement" true
+            (!saw_bound && !saw_body)))
+    [Proof.Universal, (fun e -> Expr.ForAll (bindings, e));
+     Existential, (fun e -> Expr.Exists (bindings, e))]
+
+let boolean_outcomes () =
+  let b = Expr.LVar "#b" and c = Expr.LVar "#c" in
+  let outer = Expr.BinOp (Expr.true_, And, b) in
+  let guard = Expr.BinOp (outer, And, c) in
+  let inner = Expr.BinOp (c, And, Expr.true_) in
+  let assertion rhs = Expr.BinOp (b, Impl, rhs) in
+  let prepared = assertion (Expr.BinOp (c, And, Expr.false_)) in
+  both_traversals Total (assertion inner) (fun run ->
+      let steps = ref [] in
+      let context = controlled (fun request goal ->
+          steps := (request.path.guard, goal) :: !steps;
+          if Expr.equal request.path.guard guard then Proof.Unreachable else Established)
+      in
+      run context prepared;
+      let expr = Alcotest.testable Expr.pp Expr.equal in
+      Alcotest.(check (list (pair expr expr))) "right type exclusion, then outer types"
+        [Expr.true_, typ b BooleanType; outer, typ c BooleanType;
+         guard, typ Expr.true_ BooleanType;
+         outer, typ (Expr.BinOp (c, And, Expr.false_)) BooleanType;
+         Expr.true_, typ prepared BooleanType] (List.rev !steps));
+  both_traversals Total b (fun run ->
+      let context = controlled (fun request goal ->
+          same_expr "original enclosing assertion" b request.operation;
+          same_expr "assertion type" (typ b BooleanType) goal;
+          Proof.Unresolved "outer unknown")
+      in
+      match run context b with
+      | exception Domain.Check_failed { outcome = Unresolved "outer unknown"; _ } -> ()
+      | _ -> Alcotest.fail "accepted an unresolved assertion");
+  both_traversals ~role:Value Total at (fun run ->
+      let context = controlled (fun _ _ -> Proof.Unreachable) in
+      Alcotest.check_raises "no placeholder for an unreachable root value"
+        Domain.Unreachable_path (fun () -> run context at))
+
+let guarded_divisor_callbacks () =
+  let b = Expr.LVar "#b" in
+  let run divisor require =
+    let div = Expr.BinOp (Expr.int 1, IDiv, divisor) in
+    let expr = Expr.BinOp (b, Impl, BinOp (div, Equal, Expr.int 1)) in
+    ignore (prepare ~require ~proves:(fun _ -> Alcotest.fail "extra query") expr)
+  in
+  let nonzero = Expr.UnOp (Not, BinOp (Expr.zero_i, Equal, Expr.zero_i)) in
+  let require _ goal =
+    if Expr.equal goal (Expr.BinOp (BinOp (Expr.true_, And, b), Impl, nonzero))
+    then raise Required_unknown
+  in
+  Alcotest.check_raises "unknown never establishes deadness" Required_unknown
+    (fun () -> run Expr.zero_i require);
+  (* A successful guarded check does not authorize evaluating a potentially
+     invalid divisor outside its path. *)
+  run (Expr.BinOp (EList [], LstNth, Expr.zero_i)) (fun _ _ -> ())
+
+let static_byte_offset () =
+  let offset = Expr.Lit (Constant MaxSafeInteger) in
+  let number = Expr.num 9007199254740991. in
+  let index = Expr.int_z (Z.of_string "9007199254740991") in
+  let string = Expr.string "a" in
+  let bound = Expr.BinOp (index, ILessThan, UnOp (LstLen, UnOp (StrToBytes, string))) in
+  let unexpected _ = Alcotest.fail "a static offset requires no external evaluation" in
+  List.iter (fun offset ->
+      let byte = Expr.BinOp (string, StrNth, offset) in
+      let b = Expr.LVar "#b" in
+      let expr = Expr.BinOp (b, Impl, BinOp (byte, Equal, byte)) in
+      let expected = Expr.BinOp (BinOp (Expr.true_, And, b), Impl, bound) in
+      let require _ goal = if Expr.equal goal expected then raise Invalid_domain in
+      Alcotest.check_raises "static byte bound in preparation" Invalid_domain (fun () ->
+          ignore (prepare ~require ~proves:unexpected expr));
+      Alcotest.check_raises "static byte bound in checking" Invalid_domain (fun () ->
+          Domain.check ~mode:Total ~role:Assertion ~closed_entry:false
+            ~context:(observe ~require ~proves:unexpected) ~evaluate:unexpected expr))
+    [offset; number]
+
+let guarded_byte_type () =
+  let b = Expr.LVar "#b" in
+  let byte = Expr.BinOp (Expr.string "a", StrNth, Expr.one_i) in
+  let body = Expr.BinOp (UnOp (LstLen, EList [byte]), Equal, Expr.one_i) in
+  let expr = Expr.BinOp (b, Impl, body) in
+  (* Model the old totality callback. A successful guarded type check
+     supplies no exclusion evidence on its own. *)
+  both_traversals Total expr (fun run ->
+      let context dead =
+        let proves condition =
+          same_expr "exclusion for the byte read"
+            (Expr.UnOp (Not, BinOp (Expr.true_, And, b))) condition;
+          dead
+        in
+        controlled ~proves (fun _ goal ->
+            if Expr.equal goal (Expr.UnOp (IsInt, Expr.one_i)) then
+              Alcotest.fail "integer offset reached a Number operation";
+            Proof.Established)
+      in
+      let omitted = Expr.BinOp (b, Impl, Expr.true_) in
+      run (context true) omitted;
+      match run (context false) omitted with
+      | exception Domain.Unsupported _ -> ()
+      | () -> Alcotest.fail "unknown exclusion authorized omission");
+  let run fact =
+    let gamma = Gamma.init () in
+    Gamma.update gamma "#b" BooleanType;
+    let pfs = Engine.PFS.of_list [fact] in
+    let evaluate e = Reduction.reduce_lexpr ~gamma ~pfs e in
+    let assertion e = Solver.check_entailment Utils.Containers.SS.empty pfs [e] gamma in
+    Totality.check_proof_expression ~context:"Byte offset" ~evaluate ~assertion expr
+  in
+  run (Expr.UnOp (Not, b));
+  match run b with
+  | () -> Alcotest.fail "accepted a live integer byte offset"
+  | exception Gillian.Utils.Gillian_result.Exc.Gillian_error (AnalysisFailures [{msg; _}]) ->
+      let prefix = Fmt.str "Byte offset is not proved defined: %a;" Expr.pp byte in
+      Alcotest.(check bool) "live failure at the byte read" true
+        (String.starts_with ~prefix msg)
+
+let guarded_byte_source () =
+  let b = Expr.LVar "#b" and x = Expr.LVar "#str" in
+  let run fact source offset ~valid =
+    let gamma = Gamma.init () in
+    Gamma.update gamma "#b" BooleanType;
+    Gamma.update gamma "#str" IntType;
+    let pfs = Engine.PFS.of_list [fact] in
+    let evaluate e = Reduction.reduce_lexpr ~gamma ~pfs e in
+    let assertion e = Solver.check_entailment Utils.Containers.SS.empty pfs [e] gamma in
+    let byte = Expr.BinOp (source, StrNth, offset) in
+    let expr = Expr.BinOp (b, Impl, BinOp (byte, ValueEqual, byte)) in
+    match Totality.check_proof_expression ~context:"Byte source" ~evaluate ~assertion expr with
+    | () -> Alcotest.(check bool) "valid or unreachable byte read" true valid
+    | exception Gillian.Utils.Gillian_result.Exc.Gillian_error (AnalysisFailures [{msg; _}]) ->
+        let prefix = Fmt.str "Byte source is not proved defined: %a;" Expr.pp byte in
+        Alcotest.(check bool) "reject live failure at the byte read" true
+          (not valid && String.starts_with ~prefix msg)
+  in
+  let dead = Expr.UnOp (Not, b) and zero = Expr.num 0. in
+  List.iter (fun source ->
+      run dead source zero ~valid:true;
+      run b source zero ~valid:false)
+    [Expr.one_i; Expr.true_; Expr.EList []; Expr.BinOp (Expr.one_i, IPlus, Expr.one_i);
+     x; Expr.BinOp (x, IPlus, Expr.one_i)];
+  let text = Expr.BinOp (Expr.string "a", StrCat, Expr.string "b") in
+  run b text (Expr.num 1.) ~valid:true;
+  run b text (Expr.num 2.) ~valid:false;
+  let nested = Expr.BinOp (Expr.string "ab", StrNth, Expr.num 5.) in
+  let div = Expr.BinOp (Expr.one_i, IDiv, Expr.zero_i) in
+  List.iter (fun source -> run dead source zero ~valid:true)
+    [nested; div; Expr.BinOp (EList [], LstNth, Expr.zero_i)];
+  run dead (Expr.string "a") (Expr.UnOp (IntToNum, div)) ~valid:true
+
+let nested_byte_operands () =
+  let b = Expr.LVar "#b" and str = Expr.string "ab" in
+  let guard = Expr.BinOp (Expr.true_, And, b) in
+  let inner = Expr.BinOp (str, StrNth, Expr.num 5.) in
+  let index = Expr.UnOp (IntToNum, BinOp (Expr.one_i, IDiv, Expr.zero_i)) in
+  let test byte =
+    let expr = Expr.BinOp (b, Impl, BinOp (byte, ValueEqual, byte)) in
+    let omitted = Expr.BinOp (b, Impl, Expr.true_) in
+    both_traversals Total expr (fun run ->
+        let events = ref [] in
+        let proves condition =
+          same_expr "full path" (Expr.UnOp (Not, guard)) condition;
+          events := "exclude" :: !events;
+          true
+        in
+        let context = controlled ~proves (fun _ goal ->
+            if Expr.equal goal (typ b BooleanType) then events := "left" :: !events
+            else if Expr.equal goal (typ omitted BooleanType) then events := "parent" :: !events
+            else Alcotest.fail "visited a dead byte operand";
+            Proof.Established)
+        in
+        run context omitted;
+        Alcotest.(check (list string)) "exclude before child checks"
+          ["left"; "exclude"; "parent"] (List.rev !events))
+  in
+  test (Expr.BinOp (inner, StrNth, Expr.num 0.));
+  test (Expr.BinOp (str, StrNth, index))
+
 let quantified_path () =
   let b = Expr.LVar "#b" and bindings = [ "#b", Some Type.BooleanType ] in
   let outer = Expr.BinOp (Expr.true_, And, b) in
@@ -716,9 +1169,12 @@ let quantified_path () =
       Alcotest.check_raises "inner b may be false" Missing_read (fun () ->
           ignore (prepare ~mode:Partial ~require ~proves expr));
       Alcotest.(check (list (testable Expr.pp Expr.equal))) "scoped reachability"
-        [ Expr.UnOp (Not, outer); dead ] (List.rev !queries);
+        [ dead ] (List.rev !queries);
       Alcotest.(check (testable Expr.pp Expr.equal)) "scoped type"
         (close (Expr.BinOp (Expr.true_, Impl, typ b BooleanType))) (List.hd !checks);
+      let result = prepare ~mode:Partial ~proves:(Expr.equal dead) expr in
+      Alcotest.(check (testable Expr.pp Expr.equal)) "skip under the original binder"
+        (Expr.BinOp (b, Impl, quantify (Expr.BinOp (b, Or, Expr.true_)))) result;
       (match prepare ~mode:Total ~proves:(fun _ -> false) expr with
       | exception Domain.Unsupported _ -> ()
       | _ -> Alcotest.fail "total fragment admitted a quantifier"))
@@ -769,9 +1225,21 @@ let premise_and_argument () =
 let tests = tests @ List.map (fun (name, f) ->
     Alcotest.test_case name `Quick (with_total f))
   [ "guarded domain order without extra queries", guarded_operands;
+    "ordinary numeric guard needs no reachability query", ordinary_guard;
+    "available reads and shared path evidence", available_read;
     "prepare only reachable reads", nested_short_circuit;
     "short-circuit guard polarity and uncertainty", short_circuit_decisions;
     "invalid guard before skipped read", invalid_guard;
+    "force reachability at the first unsafe operation", forced_operands;
     "quantified paths respect shadowing", quantified_path;
     "quantified skip preserves scope and isolates byte offsets", quantified_skip;
-    "same premise and predicate argument", premise_and_argument ]
+    "same premise and predicate argument", premise_and_argument;
+    "guarded invalid operations before parent reduction", guarded_invalid_operations;
+    "guarded divisor stays in its proof context", guarded_divisor_callbacks;
+    "static byte offset retains the length check", static_byte_offset;
+    "symbolic empty list and opposite sibling paths", symbolic_empty_list;
+    "controlled outcomes under shadowing binders", scoped_outcomes;
+    "right operand and enclosing assertion outcomes", boolean_outcomes;
+    "guarded byte offset type before numeric reduction", guarded_byte_type;
+    "guarded byte source before string conversion", guarded_byte_source;
+    "exclude unsafe byte operands before descent", nested_byte_operands ]

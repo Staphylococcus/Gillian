@@ -59,9 +59,19 @@ let rank_decreases typ rank entry =
 (* Retain the public checker and totality diagnostics. The domain rules
    have no access to the verification configuration or the proof state. *)
 let check_domain ~mode ~role ~require ~proves ~evaluate expr =
+  (* A successful [require] discharges only the guarded goal. These
+     callbacks can establish exclusion only in response to [Omit]. *)
+  let answer : type a. a Proof_context.request -> a Proof_context.outcome =
+   fun request ->
+    let goal = Proof_context.obligation request in
+    match request.goal with
+    | Domain _ -> require request.operation goal; Established
+    | Omit ->
+        if proves goal then Unreachable else Unresolved "no proof of exclusion"
+  in
   try
-    Expression_domain.check ~mode ~role
-      ~closed_entry:!Config.Verification.closed_entry ~require ~proves ~evaluate expr
+    Expression_domain.check ~mode ~role ~context:{ answer }
+      ~closed_entry:!Config.Verification.closed_entry ~evaluate expr
   with Expression_domain.Unsupported message -> unsupported message
 
 let check_expression ?(proof = false) ~require ~proves ~evaluate expr =
