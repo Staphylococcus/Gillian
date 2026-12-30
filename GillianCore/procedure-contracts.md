@@ -171,6 +171,32 @@ cover two diagnostic boundaries in the regression matrix.
 | V6 · Scope after reduction | Require the exact public scope list in every source POST. Unfolding may decompose or simplify that list. Check that the witness survives in each remaining alternative. A new raw case still needs the exact list, even if it shares a witness with a previously checked case. |
 | V7 · Input names | Report the first mismatched position, counting from one, and both names. Use `<missing>` for an absent slot. For an illegal `raw_args` name or a surplus input in the body, identify that input. Retain the original zero-based case number and PRE location. |
 
+### Static verification planning
+
+[Verification_plan](engine/Abstraction/Verification_plan.mli) inspects linked
+source after declaration and metadata checks, before unfolding. Callers supply
+the mode, entry points, requested procedures and exclusions. A missing map key
+means an unknown name. A bodyless axiom still has a record. A direct indexed
+program can also declare a procedure with an empty command array. It retains
+its source cases but supplies neither body obligations nor a total summary.
+In total mode an attached contract shadows the axiom, so the axiom adds no
+cases or dependencies.
+
+Each effective contract retains its original case indices, input diagnostics
+and trust decisions. Selection determines which valid checked cases to attempt.
+One invalid case rules out the entire summary, even if a sibling can run.
+A candidate still needs the applicable proof and call-site checks. Planning
+never invokes the solver or reads report slots.
+
+The plan tracks references from rejected PREs separately from live references.
+Valid cases contribute both PRE and POST even on unselected procedures.
+Bodies, lemmas, macros, bispecs and unrelated predicates also keep their
+dependencies live. A predicate can occur in both transitive sets.
+
+ROA-6857 defines and tests this plan independently. ROA-6859 will connect it
+to verification. ROA-6846 owns mixed-case execution and pruning predicates
+that only rejected PREs reach.
+
 ### Expression domains in procedure assertions
 
 [Expression_domain](engine/Abstraction/Expression_domain.mli) owns operand

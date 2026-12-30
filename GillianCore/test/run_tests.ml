@@ -8,6 +8,7 @@ let test_suites : unit Alcotest.test list =
     ("Boolean integer", Boolean_integer.tests);
     ("Closed entry", Closed_entry.tests);
     ("Total cases", Total_case_tests.tests);
+    ("Verification plan", Verification_plan_tests.tests);
     ("Total witnesses", Total_witness_tests.tests);
     ("Total report", Total_report_tests.tests);
     ("Strings", Strings.tests);
