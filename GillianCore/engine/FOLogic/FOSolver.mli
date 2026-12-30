@@ -64,6 +64,11 @@ val successor_bound_core :
   original_gamma:(string, Type.t) Hashtbl.t ->
   Expr.Set.t -> (string, Type.t) Hashtbl.t -> Expr.t -> Expr.Set.t option
 
+(** Observe requests before simplification, including calls from evaluation.
+    Restore the previous observer on both normal and exceptional return. *)
+val with_entailment_observer :
+  (Expr.t list -> unit) -> (unit -> 'a) -> 'a
+
 val check_entailment :
   ?on_model:(Smt.model -> unit) ->
   ?matching:bool ->

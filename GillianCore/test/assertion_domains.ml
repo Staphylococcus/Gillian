@@ -823,6 +823,51 @@ let both_traversals ?(role = Domain.Assertion) mode expression test =
           ~read ~context ~evaluate expression in
       same_expr "prepared result" expected result)
 
+let iter_guarded_operations test =
+  let number op goal = test op goal (Expr.BinOp (UnOp (IntToNum, op), Equal, Expr.num 1.)) in
+  let length e = Expr.UnOp (LstLen, e) in
+  let below i list = Expr.BinOp (i, ILessThan, length list) in
+  let zero = Expr.zero_i and one = Expr.int 1 in
+  let list = Expr.EList [zero] and empty = Expr.EList [] in
+  let string = Expr.string "a" in
+  let offset = Expr.int_z (Z.of_string "9007199254740991") in
+  List.iter (fun index ->
+      let byte = Expr.BinOp (string, StrNth, index) in
+      test byte (below offset (Expr.UnOp (StrToBytes, string)))
+        (Expr.BinOp (byte, Equal, Expr.string "x")))
+    [Expr.Lit (Constant MaxSafeInteger); Expr.num 9007199254740991.];
+  let bad_byte = Expr.BinOp (string, StrNth, one) in
+  test bad_byte (typ one NumberType)
+    (Expr.BinOp (length (Expr.EList [bad_byte]), Equal, one));
+  let source = Expr.LVar "#str" in
+  let byte = Expr.BinOp (source, StrNth, Expr.num 0.) in
+  let body = Expr.BinOp (byte, ValueEqual, byte) in
+  let is_string = typ source StringType in
+  let bound = below zero (Expr.UnOp (StrToBytes, source)) in
+  test byte is_string body;
+  test byte (Expr.BinOp (is_string, Impl, bound)) body;
+  number (Expr.BinOp (list, LstNth, Expr.int 4)) (below (Expr.int 4) list);
+  number (Expr.UnOp (Car, empty)) (below zero empty);
+  number at (below zero xs);
+  List.iter (fun (op, goal) ->
+      test op goal (Expr.BinOp (length op, Equal, zero)))
+    [Expr.UnOp (Cdr, empty), below zero empty;
+     Expr.LstSub (list, zero, Expr.int 3),
+       Expr.BinOp (BinOp (zero, IPlus, Expr.int 3), ILessThanEqual, length list);
+     Expr.BinOp (zero, LstRepeat, Expr.int (-1)),
+       Expr.BinOp (zero, ILessThanEqual, Expr.int (-1))];
+  List.iter (fun op ->
+      List.iter (fun divisor ->
+          number (Expr.BinOp (one, op, divisor))
+            (Expr.UnOp (Not, BinOp (divisor, Equal, zero))))
+        [zero; Expr.BinOp (one, IMinus, one); Expr.BinOp (one, IDiv, Expr.int 2);
+         length empty; Expr.BinOp (LVar "#x", IMinus, LVar "#x")])
+    [BinOp.IDiv; IMod];
+  let boolean = Expr.BinOp (one, Equal, one) in
+  number (Expr.BinOp (one, IDiv, boolean)) (typ boolean IntType);
+  let inner = Expr.BinOp (one, Or, Expr.true_) in
+  test inner (typ one BooleanType) inner
+
 let guarded_invalid_operations () =
   let b = Expr.LVar "#b" in
   let guard = Expr.BinOp (Expr.true_, And, b) in
@@ -871,49 +916,7 @@ let guarded_invalid_operations () =
         List.iter exercise [Proof.Unreachable; Rejected "live"; Unresolved "unknown"]))
       [Domain.Partial; Total]
   in
-  let number op goal = test op goal (Expr.BinOp (UnOp (IntToNum, op), Equal, Expr.num 1.)) in
-  let length e = Expr.UnOp (LstLen, e) in
-  let below i list = Expr.BinOp (i, ILessThan, length list) in
-  let zero = Expr.zero_i and one = Expr.int 1 in
-  let list = Expr.EList [zero] and empty = Expr.EList [] in
-  let string = Expr.string "a" in
-  let offset = Expr.int_z (Z.of_string "9007199254740991") in
-  List.iter (fun index ->
-      let byte = Expr.BinOp (string, StrNth, index) in
-      test byte (below offset (Expr.UnOp (StrToBytes, string)))
-        (Expr.BinOp (byte, Equal, Expr.string "x")))
-    [Expr.Lit (Constant MaxSafeInteger); Expr.num 9007199254740991.];
-  let bad_byte = Expr.BinOp (string, StrNth, one) in
-  test bad_byte (typ one NumberType)
-    (Expr.BinOp (length (Expr.EList [bad_byte]), Equal, one));
-  let source = Expr.LVar "#str" in
-  let byte = Expr.BinOp (source, StrNth, Expr.num 0.) in
-  let body = Expr.BinOp (byte, ValueEqual, byte) in
-  let is_string = typ source StringType in
-  let bound = below zero (Expr.UnOp (StrToBytes, source)) in
-  test byte is_string body;
-  test byte (Expr.BinOp (is_string, Impl, bound)) body;
-  number (Expr.BinOp (list, LstNth, Expr.int 4)) (below (Expr.int 4) list);
-  number (Expr.UnOp (Car, empty)) (below zero empty);
-  number at (below zero xs);
-  List.iter (fun (op, goal) ->
-      test op goal (Expr.BinOp (length op, Equal, zero)))
-    [Expr.UnOp (Cdr, empty), below zero empty;
-     Expr.LstSub (list, zero, Expr.int 3),
-       Expr.BinOp (BinOp (zero, IPlus, Expr.int 3), ILessThanEqual, length list);
-     Expr.BinOp (zero, LstRepeat, Expr.int (-1)),
-       Expr.BinOp (zero, ILessThanEqual, Expr.int (-1))];
-  List.iter (fun op ->
-      List.iter (fun divisor ->
-          number (Expr.BinOp (one, op, divisor))
-            (Expr.UnOp (Not, BinOp (divisor, Equal, zero))))
-        [zero; Expr.BinOp (one, IMinus, one); Expr.BinOp (one, IDiv, Expr.int 2);
-         length empty; Expr.BinOp (LVar "#x", IMinus, LVar "#x")])
-    [BinOp.IDiv; IMod];
-  let boolean = Expr.BinOp (one, Equal, one) in
-  number (Expr.BinOp (one, IDiv, boolean)) (typ boolean IntType);
-  let inner = Expr.BinOp (one, Or, Expr.true_) in
-  test inner (typ one BooleanType) inner
+  iter_guarded_operations test
 
 let symbolic_empty_list () =
   let b = Expr.LVar "#b" in

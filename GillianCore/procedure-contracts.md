@@ -245,10 +245,29 @@ nested read can itself force that read before the outer conversion.
 [Proof_context](engine/Abstraction/Proof_context.mli) defines the handoff
 between traversal (ROA-6867) and proof state (ROA-6869).
 [Traversal tests](test/assertion_domains.ml) supply controlled responses.
-`Totality.check_domain` adapts its existing callbacks locally. A
-successful `require` supplies only `Established`. ROA-6869 owns live evidence for
-exclusion during domain checks. ROA-6858 owns adoption of `prepare` by
-normalization, body assertions and postcondition matching.
+[Live proof tests](test/live_proof_context_tests.ml) run the same operations
+through both traversals with symbolic states. `Totality.check_domain` still
+adapts its existing callbacks locally. A successful `require` supplies only
+`Established`. ROA-6858 owns adoption by normalization, body assertions
+and postcondition matching.
+
+[Live_proof_context.Make](engine/Abstraction/Live_proof_context.mli)
+reads the store, types and checked facts at each request. It opens each
+binder with fresh arbitrary variables before substituting store values.
+Outer guards keep their original bindings. A contradictory path fact can
+exclude the operand immediately. For local domain reduction, the context
+adds each reduced guard to a private copy of the facts, outermost first.
+For example, under `d == 0i` the nonzero requirement for division reduces
+to false even if the caller knows `0i < d`. The required proof then asks
+whether the caller's original facts exclude the full path. Only that proof
+permits omission. The temporary assumptions never enter the caller's state.
+
+Use `evaluate` on the prepared result in the same state. It substitutes
+and reduces without repeating the executable evaluator's guard queries.
+The caller still checks PRE consistency and final entailment separately.
+Only mandatory proofs receive the counterexample callback. Consumers can
+use `with_diagnostics` to report the original location on rejection and
+keep a required solver unknown on the incomplete-proof path.
 
 For `b ==> defined(E)`, a context can establish the implication even when
 it knows nothing about whether execution reaches `E`. `Established` lets
