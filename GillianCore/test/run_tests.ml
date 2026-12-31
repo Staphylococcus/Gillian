@@ -6,6 +6,7 @@ let test_suites : unit Alcotest.test list =
     ("List heads", List_heads.tests);
     ("List indices", List_indices.tests);
     ("Boolean integer", Boolean_integer.tests);
+    ("SMT guards", Smt_guards.tests);
     ("Closed entry", Closed_entry.tests);
     ("Total cases", Total_case_tests.tests);
     ("Verification plan", Verification_plan_tests.tests);

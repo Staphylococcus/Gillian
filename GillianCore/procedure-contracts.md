@@ -205,6 +205,26 @@ implication, first check the left operand and its Boolean type under the
 enclosing path. The right operand needs the left side to be false for OR
 and true for AND and implication. Preserve every enclosing guard.
 
+Outside quantifier bodies and datatype case arms, the [SMT encoder](smt/smt.ml)
+applies the same rule to operand requirements, including conversion of a
+wrapped value to Boolean. An inactive string operation on a numeric byte
+must leave the path feasible.
+
+An untyped variable may denote a set. A list constrains its element values
+when the list runs. For example, `[typeof(x)]` contains a type even if `x`
+denotes a set. A skipped `[x]` leaves that set possible, while a live `[x]`
+requires a non-set element. Untyped constructor fields already have the
+non-set sort declared by their datatype. That restriction ends at the arm
+boundary or when another binder shadows the field.
+
+Declarations and intrinsic primitive facts keep their existing scope.
+Each operand contributes its dependencies once. Converting its value must
+not copy the same requirements again at every enclosing operation.
+When several operands share a list repetition, each use carries the defining
+equations under its own guard. A quantifier with no bindings preserves the
+enclosing scope. ROA-6877 covers closing requirements inside binders and case
+arms so their local names cannot escape. See the [solver controls](test/smt_guards.ml).
+
 - `check` emits guarded obligations. [Totality](engine/Abstraction/Totality.ml)
   uses this path to retain existing solver calls and diagnostic order.
   The producer may assume a PRE premise only after checking its domain.

@@ -945,15 +945,19 @@ module Encoding = struct
 
   let ( >- ) expr typ = native typ expr
 
+  (* The binding collects dependencies once. Pass only the value to the
+     continuation so conversions cannot copy the same guards at each level. *)
+  let value enc = make ~kind:enc.kind enc.expr
+
   let ( let>- ) (enc : t) (f : t -> t) =
-    let enc' = f enc in
+    let enc' = f (value enc) in
     let consts = merge_consts enc.consts enc'.consts in
     let extra_asrts = enc.extra_asrts @ enc'.extra_asrts in
     let facts = enc.facts @ enc'.facts in
     { enc' with consts; extra_asrts; facts }
 
   let ( let>-- ) (encs : t list) (f : t list -> t) =
-    let enc' = f encs in
+    let enc' = f (List.map value encs) in
     let consts = merge_consts (all_consts encs) enc'.consts in
     let extra_asrts =
       List.concat_map (fun e -> e.extra_asrts) encs @ enc'.extra_asrts
@@ -1175,8 +1179,11 @@ module RepeatCache = struct
     let var = next_var () in
     let e = atom var in
     let extra_asrts = get_constraints e x n in
-    let () = Hashtbl.add cache (x, n) (Encoding.native ListType e) in
-    Encoding.native_const ~extra_asrts ListType var
+    (* Each occurrence needs the equations under its own evaluation guard.
+       The first use may be in an inactive operand. *)
+    let encoded = Encoding.native_const ~extra_asrts ListType var in
+    Hashtbl.add cache (x, n) encoded;
+    encoded
 end
 
 let rec encode_lit (lit : Literal.t) : Encoding.t =
@@ -1240,8 +1247,8 @@ let extended_equality a b =
 
 let encode_equality (p1 : Encoding.t) (p2 : Encoding.t) : Encoding.t =
   let open Encoding in
-  let>- _ = p1 in
-  let>- _ = p2 in
+  let>- p1 = p1 in
+  let>- p2 = p2 in
   match (p1.kind, p2.kind) with
   | Native t1, Native t2 when Type.equal t1 t2 ->
       let expr =
@@ -1477,11 +1484,26 @@ let remainder_for_divisor =
     -> literal
   | _ -> ordinary
 
-let encode_binop ~right (op : BinOp.t) (p1 : Encoding.t) (p2 : Encoding.t) :
+let encode_binop ~scope ~right (op : BinOp.t) (p1 : Encoding.t) (p2 : Encoding.t) :
     Encoding.t =
   let open Encoding in
-  let>- _ = p1 in
-  let>- _ = p2 in
+  (* Scope the right operand before merging dependencies. Conversion to
+     Boolean can itself require a recognizer. Declarations and intrinsic
+     facts keep their usual scope, even when the operand is skipped. *)
+  let p1, p2 =
+    match op with
+    | And | Or | Impl ->
+        let left = get_bool p1 and right = get_bool p2 in
+        (match scope, right.extra_asrts with
+        | `Bound _, _ | _, [] -> (left, right)
+        | `Formula, requirements ->
+            let take = if BinOp.equal op Or then bool_not left.expr else left.expr in
+            let extra_asrts = List.map (bool_implies take) requirements in
+            (left, { right with extra_asrts }))
+    | _ -> (p1, p2)
+  in
+  let>- p1 = p1 in
+  let>- p2 = p2 in
   (* In the case of strongly typed operations, we do not perform any check.
      Type checking has happened before reaching z3, and therefore, isn't required here again.
      An unknown type is represented by the [None] variant of the option type.
@@ -1554,18 +1576,9 @@ let encode_binop ~right (op : BinOp.t) (p1 : Encoding.t) (p2 : Encoding.t) :
       let>- p2 = extend_wrap p2 in
       eq p1.expr p2.expr >- BooleanType
   | Equal -> encode_equality p1 p2
-  | Or ->
-      let>- p1 = get_bool p1 in
-      let>- p2 = get_bool p2 in
-      bool_or p1.expr p2.expr >- BooleanType
-  | Impl ->
-      let>- p1 = get_bool p1 in
-      let>- p2 = get_bool p2 in
-      bool_implies p1.expr p2.expr >- BooleanType
-  | And ->
-      let>- p1 = get_bool p1 in
-      let>- p2 = get_bool p2 in
-      bool_and p1.expr p2.expr >- BooleanType
+  | Or -> bool_or p1.expr p2.expr >- BooleanType
+  | Impl -> bool_implies p1.expr p2.expr >- BooleanType
+  | And -> bool_and p1.expr p2.expr >- BooleanType
   | SetMem ->
       (* p2 has to be already wrapped *)
       let>- p1 = simple_wrap p1 in
@@ -1687,7 +1700,7 @@ let encode_binop ~right (op : BinOp.t) (p1 : Encoding.t) (p2 : Encoding.t) :
 let encode_unop ~llen_lvars ~e (op : UnOp.t) le =
   let open Encoding in
   let open Axiomatised_operations in
-  let>- _ = le in
+  let>- le = le in
   match op with
   | IUnaryMinus ->
       let>- le = get_int le in
@@ -1972,17 +1985,15 @@ let encode_bound_expr
     ~(encode_expr :
        gamma:typenv ->
        llen_lvars:SS.t ->
-       list_elem_vars:SS.t ->
        'a ->
        Encoding.t)
     ~gamma
     ~llen_lvars
-    ~list_elem_vars
     bound_vars
     (expr : 'a) =
   let open Encoding in
   let gamma = copy_extend_gamma gamma bound_vars in
-  let encoded = encode_expr ~gamma ~llen_lvars ~list_elem_vars expr in
+  let encoded = encode_expr ~gamma ~llen_lvars expr in
 
   (* Extra asrts could contain these bound variables - separate these *)
   let rec atoms (sexp : sexp) =
@@ -1990,7 +2001,7 @@ let encode_bound_expr
     | Atom s -> SS.singleton s
     | List lst -> List.fold_left SS.union SS.empty (List.map atoms lst)
   in
-  let bs = SS.of_list (List.map fst bound_vars) in
+  let bs = SS.of_list (List.map (fun (x, _) -> sanitize_identifier x) bound_vars) in
   let contains_bound_vars asrt = not (SS.disjoint bs (atoms asrt)) in
   let bound_asrts, extra_asrts =
     List.partition contains_bound_vars encoded.extra_asrts
@@ -2002,16 +2013,16 @@ let encode_bound_expr
   in
   let encoded = { encoded with extra_asrts; facts } in
 
-  (* Don't declare consts for quantified vars *)
+  (* Match the field sorts in encode_single_constructor. *)
   let bound_vars =
     bound_vars
     |> List.map (fun (x, t) ->
            let sort =
              match t with
-             | None -> t_gil_ext_literal
+             | None -> t_gil_literal
              | Some typ -> native_sort_of_type typ
            in
-           (x, sort))
+           (sanitize_identifier x, sort))
   in
   let () =
     encoded.consts
@@ -2024,27 +2035,18 @@ let encode_quantified_expr
     ~(encode_expr :
        gamma:typenv ->
        llen_lvars:SS.t ->
-       list_elem_vars:SS.t ->
        'a ->
        Encoding.t)
     ~mk_quant
     ~universal
     ~gamma
     ~llen_lvars
-    ~list_elem_vars
     quantified_vars
     (assertion : 'a) : Encoding.t =
   let open Encoding in
-  let- () =
-    match quantified_vars with
-    | [] ->
-        (* A quantified assertion with no quantified variables is just the assertion *)
-        Some (encode_expr ~gamma ~llen_lvars ~list_elem_vars assertion)
-    | _ -> None
-  in
   let gamma = copy_extend_gamma gamma quantified_vars in
   let encoded_assertion, consts, extra_asrts, facts =
-    match encode_expr ~gamma ~llen_lvars ~list_elem_vars assertion with
+    match encode_expr ~gamma ~llen_lvars assertion with
     | { kind = Native BooleanType; expr; consts; extra_asrts; facts } ->
         (expr, consts, extra_asrts, facts)
     | _ -> exceptf "the thing inside forall is not boolean!"
@@ -2080,12 +2082,28 @@ let encode_quantified_expr
   native ~consts ~extra_asrts BooleanType expr
 
 let rec encode_logical_expression
+    ~scope
     ~(gamma : typenv)
     ~(llen_lvars : SS.t)
-    ~(list_elem_vars : SS.t)
     (le : Expr.t) : Encoding.t =
   let open Encoding in
-  let f = encode_logical_expression ~gamma ~llen_lvars ~list_elem_vars in
+  let f = encode_logical_expression ~scope ~gamma ~llen_lvars in
+  (* Binder encoders can return auxiliary assertions outside their scope.
+     Until they close those obligations locally, preserve their existing
+     behavior to avoid leaking a bound selector into the enclosing query. *)
+  let fields = match scope with `Formula -> SS.empty | `Bound fields -> fields in
+  (* Only untyped constructor fields have the simple literal sort. Nested
+     binders shadow the outer field, even when the new binder is untyped. *)
+  let encode_body ~case vars =
+    let fields =
+      List.fold_left
+        (fun fields (x, typ) ->
+          if case && Option.is_none typ then SS.add x fields
+          else SS.remove x fields)
+        fields vars
+    in
+    encode_logical_expression ~scope:(`Bound fields)
+  in
 
   match le with
   | Lit lit -> encode_lit lit
@@ -2095,19 +2113,15 @@ let rec encode_logical_expression
       | Some NullType -> encode_lit Null
       | Some EmptyType -> encode_lit Empty
       | Some NoneType -> encode_lit Nono
-      | binding ->
-      let kind, typ =
-        match binding with
-        | Some typ -> (Native typ, native_sort_of_type typ)
-        | None ->
-            if SS.mem var list_elem_vars then (
-              require_definition def_gil_literal;
-              (Simple_wrapped, t_gil_literal))
-            else (
-              require_definition def_gil_ext_literal;
-              (Extended_wrapped, t_gil_ext_literal))
-      in
-      make_const ~typ kind var)
+      | Some typ -> native_const typ var
+      | None when SS.mem var fields ->
+          simply_wrapped (atom (sanitize_identifier var))
+      | None ->
+          (* An untyped variable may denote a set even if it occurs inside
+             a list expression. Let simple_wrap require a non-set at the
+             actual element use, under that operand's evaluation guard. *)
+          require_definition def_gil_ext_literal;
+          make_const ~typ:t_gil_ext_literal Extended_wrapped var)
   | ALoc var -> native_const ObjectType var
   | PVar _ -> exceptf "HORROR: Program variable in pure formula"
   | UnOp (ToInt32Op, (BinOp (_, Utf16CodeUnit, _) as unit)) ->
@@ -2240,7 +2254,7 @@ let rec encode_logical_expression
             ordinary
           >- BooleanType
       | _ -> ordinary >- BooleanType)
-  | BinOp (le1, op, le2) -> encode_binop ~right:le2 op (f le1) (f le2)
+  | BinOp (le1, op, le2) -> encode_binop ~scope ~right:le2 op (f le1) (f le2)
   | NOp (SetUnion, les) ->
       let>-- les = List.map f les in
       let>-- sets = List.map get_set les in
@@ -2312,13 +2326,13 @@ let rec encode_logical_expression
       let>- start = get_int start in
       let>- len = get_int len in
       seq_extract lst.expr start.expr len.expr >- ListType
+  | Exists ([], e) | ForAll ([], e) -> f e
   | Exists (bt, e) ->
-      encode_quantified_expr ~encode_expr:encode_logical_expression
-        ~mk_quant:exists ~universal:false ~gamma ~llen_lvars ~list_elem_vars bt
-        e
+      encode_quantified_expr ~encode_expr:(encode_body ~case:false bt)
+        ~mk_quant:exists ~universal:false ~gamma ~llen_lvars bt e
   | ForAll (bt, e) ->
-      encode_quantified_expr ~encode_expr:encode_logical_expression
-        ~mk_quant:forall ~universal:true ~gamma ~llen_lvars ~list_elem_vars bt e
+      encode_quantified_expr ~encode_expr:(encode_body ~case:false bt)
+        ~mk_quant:forall ~universal:true ~gamma ~llen_lvars bt e
   | FuncApp (name, les) ->
       let param_types =
         match Function_env.get_function_param_types name with
@@ -2353,13 +2367,13 @@ let rec encode_logical_expression
                let (module V : Variant.Nary) =
                  Datatype_operations.encode_constructor cname
                in
-               let pat = PCon (cname, bs) in
+               let pat = PCon (cname, List.map sanitize_identifier bs) in
                let bts = List.combine bs c.constructor_fields in
                (* TODO: How to handle extra aserts involving bound vars?? *)
                (* Using ite and mapping to undefined values when extra asrts are false cases queries to time out *)
                let _, _, encoded =
-                 encode_bound_expr ~encode_expr:encode_logical_expression ~gamma
-                   ~llen_lvars ~list_elem_vars bts e
+                 encode_bound_expr ~encode_expr:(encode_body ~case:true bts) ~gamma
+                   ~llen_lvars bts e
                in
                let encoded = extend_wrap encoded in
                ((pat, encoded.expr), encoded))
@@ -2387,10 +2401,9 @@ let rec encode_logical_expression
 let encode_assertion_top_level
     ~(gamma : typenv)
     ~(llen_lvars : SS.t)
-    ~(list_elem_vars : SS.t)
     (a : Expr.t) : Encoding.t =
   try
-    encode_logical_expression ~gamma ~llen_lvars ~list_elem_vars
+    encode_logical_expression ~scope:`Formula ~gamma ~llen_lvars
       (Expr.push_in_negations a)
   with e ->
     let s = Printexc.to_string e in
@@ -2419,59 +2432,13 @@ let lvars_only_in_llen (fs : Expr.Set.t) : SS.t =
   fs |> Expr.Set.iter (inspector#visit_expr ());
   inspector#get_diff
 
-let lvars_as_list_elements (assertions : Expr.Set.t) : SS.t =
-  let collector =
-    object (self)
-      inherit [_] Visitors.reduce
-      inherit Visitors.Utils.ss_monoid
-
-      method! visit_ForAll (exclude, is_in_list) binders f =
-        (* Quantified variables need to be excluded *)
-        let univ_quant = List.to_seq binders |> Seq.map fst in
-        let exclude = Containers.SS.add_seq univ_quant exclude in
-        self#visit_expr (exclude, is_in_list) f
-
-      method! visit_Exists (exclude, is_in_list) binders e =
-        let exist_quants = List.to_seq binders |> Seq.map fst in
-        let exclude = Containers.SS.add_seq exist_quants exclude in
-        self#visit_expr (exclude, is_in_list) e
-
-      method! visit_EList (exclude, _) es =
-        List.fold_left
-          (fun acc e ->
-            match e with
-            | Expr.LVar x ->
-                if not (Containers.SS.mem x exclude) then
-                  Containers.SS.add x acc
-                else acc
-            | _ ->
-                let inner = self#visit_expr (exclude, true) e in
-                Containers.SS.union acc inner)
-          Containers.SS.empty es
-
-      method! visit_LVar (exclude, is_in_list) x =
-        if is_in_list && not (Containers.SS.mem x exclude) then
-          Containers.SS.singleton x
-        else Containers.SS.empty
-
-      method! visit_'label _ (_ : int) = self#zero
-      method! visit_'annot _ () = self#zero
-    end
-  in
-  Expr.Set.fold
-    (fun f acc ->
-      let new_lvars = collector#visit_expr (SS.empty, false) f in
-      SS.union new_lvars acc)
-    assertions SS.empty
-
 let encode_assertions_needs_handler (fs : Expr.Set.t) (gamma : typenv) :
     sexp list =
   let open Encoding in
   let llen_lvars = lvars_only_in_llen fs in
-  let list_elem_vars = lvars_as_list_elements fs in
   let encoded =
     Expr.Set.elements fs
-    |> List.map (encode_assertion_top_level ~gamma ~llen_lvars ~list_elem_vars)
+    |> List.map (encode_assertion_top_level ~gamma ~llen_lvars)
   in
   let consts =
     Hashtbl.fold (fun pair () acc -> pair :: acc) (all_consts encoded) []
