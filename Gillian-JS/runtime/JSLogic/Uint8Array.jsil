@@ -25,7 +25,10 @@ nounfold pred Uint8Array (ar:Obj; buffer:Obj, byteOffset:Num, arrayLength:Num) :
   empty_fields (#md : -{ "@class", "@extensible", "@proto", "@ArrayLength", "@ViewedArrayBuffer", "@ByteOffset", "@ByteLength" }-) *
 
   (* Well-formedness *)
-  (0 <=# byteOffset) * (0 <=# arrayLength);
+  (0 <=# byteOffset) * (is-int byteOffset) *
+  (0 <=# arrayLength) * (is-int arrayLength);
+  facts: (0 <=# byteOffset) and (is-int byteOffset) and
+         (0 <=# arrayLength) and (is-int arrayLength);
 
 (*******************************
  **** Uint8Array Prototype  ****
@@ -75,7 +78,8 @@ axiomatic spec UI8ARP_byteOffset (xsc, vthis)
 axiomatic spec UI8ARP_slice (xsc, vthis, start, end)
     [[ (vthis == #vthis) *
        Uint8Array(#vthis, #buffer, #byteOffset, #arrayLength) * ArrayBuffer(#buffer, #data) *
-       (0 <=# start) * (0 <=# end) * (end <=# #arrayLength) *
+       (is-int start) * (is-int end) *
+       (0 <=# start) * (start <=# end) * (end <=# #arrayLength) *
        (#view == l-sub(#data, #byteOffset, #arrayLength)) ]]
     [[ Uint8Array(#vthis, #buffer, #byteOffset, #arrayLength) * ArrayBuffer(#buffer, #data) *
        Uint8Array(ret, #sBuffer, #sByteOffset, #sArrayLength) * ArrayBuffer(#sBuffer, #sData) *
