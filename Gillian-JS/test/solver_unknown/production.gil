@@ -1,0 +1,12 @@
+(* For x = 1702 both outcomes are feasible. Losing the first hides a failure. *)
+axiomatic spec choose(x)
+[[ (x == #arg) ]]
+[[ (1701 <# #arg) * (ret == 1) ; (ret == 0) ]] normal
+
+spec checkChoice(x)
+[[ (x == #x) * types(#x: Num) ]]
+[[ (ret == 0) ]] normal
+proc checkChoice(x) {
+  ret := "choose"(x);
+  return
+};
