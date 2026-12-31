@@ -1,0 +1,8 @@
+(* Entailment asks whether the negation, x * x < 0, is satisfiable. *)
+spec checkSquare(x)
+[[ (x == #x) * types(#x: Num) ]]
+[[ (0 <=# (#x * #x)) ]] normal
+proc checkSquare(x) {
+  ret := x;
+  return
+};

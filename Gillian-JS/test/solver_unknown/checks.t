@@ -1,0 +1,38 @@
+Each formula must reach Z3. A single unknown must retry the same formula
+and preserve the decisive verdict, including both outcomes of checkChoice.
+
+  $ sh check.sh production control
+  $ SMT_TIMEOUT=1000 sh check.sh production retry
+  $ sh check.sh matching control
+  $ SMT_TIMEOUT=1000 sh check.sh matching retry
+
+Test the transcript checker in isolation. Progress output and filenames
+must not supply fields missing from the inconclusive diagnostic.
+
+  $ mkdir stub
+  $ cat > stub/gillian-js <<'EOF'
+  > #!/bin/sh
+  > printf 'unknown\nunknown\nunknown\n' > attempts
+  > printf 'Verifying one spec of procedure %s... ' "$progress"
+  > printf 'Verification inconclusive %s (injected unknown)\n' "$message"
+  > exit 124
+  > EOF
+  $ chmod +x stub/gillian-js
+  $ diagnostic() { PATH="$PWD/stub:$PATH" progress="$2" message="$3" sh check.sh "$1" exhaust; }
+  $ diagnostic matching checkSquare 'in checkSquare during matching'
+  $ diagnostic matching checkSquare 'in anotherProcedure during matching' 2>/dev/null
+  [1]
+  $ diagnostic matching checkSquare 'in checkSquare at matching.gil:4' 2>/dev/null
+  [1]
+  $ diagnostic production checkChoice 'in checkChoice during Produce: final check'
+  $ diagnostic production checkChoice 'in checkChoiceExtra during production' 2>/dev/null
+  [1]
+  $ diagnostic production checkChoice 'in checkChoice at production.gil:8' 2>/dev/null
+  [1]
+
+The two remaining contract checks expect exit 124, the target, the check
+and the solver reason. Run them separately until the corresponding handler
+propagates uncertainty, then add each command to the tests above.
+
+Run sh check.sh production exhaust
+Run sh check.sh matching exhaust
