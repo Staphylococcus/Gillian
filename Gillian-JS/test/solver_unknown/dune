@@ -1,0 +1,2 @@
+(cram
+ (deps production.gil matching.gil solver.sh check.sh %{bin:gillian-js}))
