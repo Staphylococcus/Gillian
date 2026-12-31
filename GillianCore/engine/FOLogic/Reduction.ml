@@ -499,9 +499,10 @@ let all_different pfs les =
   done;
   !result
 
-(* Is the list la a prefix of the list lb? *)
-let rec list_prefix (pfs : PFS.t) (la : Expr.t) (lb : Expr.t) : bool * Expr.t =
-  let f = list_prefix pfs in
+let rec strip_list_prefix ~active (pfs : PFS.t) (la : Expr.t) (lb : Expr.t) :
+    Expr.t option =
+  let open Utils.Syntaxes.Option in
+  let strip = strip_list_prefix ~active pfs in
   let la =
     match la with
     | NOp (LstCat, [ x ]) -> x
@@ -512,60 +513,39 @@ let rec list_prefix (pfs : PFS.t) (la : Expr.t) (lb : Expr.t) : bool * Expr.t =
     | NOp (LstCat, [ x ]) -> x
     | _ -> lb
   in
-  (* L.verbose (fun fmt -> fmt "List prefix: %a of %a" Expr.pp la Expr.pp lb); *)
-  let nono = (false, Expr.Lit Nono) in
-  if la = lb then (true, EList [])
+  if la = lb then Some (EList [])
   else
     match (la, lb) with
-    (* Direct prefix - trivial *)
-    | la, NOp (LstCat, x :: y) when la = x -> (true, NOp (LstCat, y))
-    (* EList, EList - trivial *)
-    | EList la, EList lb ->
-        let lla = List.length la in
-        let llb = List.length lb in
-        if lla > llb then nono
+    | _, NOp (LstCat, x :: rest) when la = x -> Some (NOp (LstCat, rest))
+    | EList xs, EList ys ->
+        let n = List.length xs in
+        if List.compare_length_with ys n < 0 then None
         else
-          let prefix = Array.to_list (Array.sub (Array.of_list lb) 0 lla) in
-          let suffix =
-            Array.to_list (Array.sub (Array.of_list lb) lla (llb - lla))
-          in
-          if la = prefix then (true, EList suffix) else nono
-    | EList la, NOp (LstCat, x :: y) -> (
-        match list_prefix pfs (EList la) x with
-        | true, suffix -> (true, NOp (LstCat, suffix :: y))
-        | _ -> nono)
-    | NOp (LstCat, x :: y), lb -> (
-        match f x lb with
-        | false, _ -> nono
-        | true, suffix -> f (NOp (LstCat, y)) suffix)
-    | LVar a, lb -> (
-        let lvars_lb = Expr.lvars lb in
-        let candidates = get_equal_expressions pfs la in
-        let candidates =
-          List.map (fun (x : Expr.t) -> (x, Expr.lvars x)) candidates
-        in
-        let candidates =
-          List.filter
-            (fun (_, lvars) -> not (SS.is_empty (SS.inter lvars_lb lvars)))
-            candidates
-        in
-        match candidates with
-        | [ (x, _) ] -> f x lb
-        (* Get more general equalities *)
-        | _ -> (
-            let candidates = get_equal_expressions pfs lb in
-            let candidates =
-              List.map (fun (x : Expr.t) -> (x, Expr.lvars x)) candidates
-            in
-            let candidates =
-              List.filter
-                (fun (_, lvars) -> Containers.SS.mem a lvars)
-                candidates
-            in
-            match candidates with
-            | [ (x, _) ] -> f (LVar a) x
-            | _ -> nono))
-    | _, _ -> nono
+          let head, tail = List_utils.split_at ys n in
+          if xs = head then Some (EList tail) else None
+    | EList _, NOp (LstCat, x :: rest) ->
+        let+ suffix = strip la x in
+        Expr.NOp (LstCat, suffix :: rest)
+    | NOp (LstCat, x :: rest), _ ->
+        let* suffix = strip x lb in
+        strip (NOp (LstCat, rest)) suffix
+    | LVar a, _ -> (
+        let revisited (p, w) = Expr.equal la p && Expr.equal lb w in
+        if List.exists revisited active then None
+        else
+          let follow = strip_list_prefix ~active:((la, lb) :: active) pfs in
+          let vars = Expr.lvars lb in
+          let overlaps e = not (SS.disjoint vars (Expr.lvars e)) in
+          match List.filter overlaps (get_equal_expressions pfs la) with
+          | [ p ] -> follow p lb
+          | _ -> (
+              let mentions_prefix e = SS.mem a (Expr.lvars e) in
+              match
+                List.filter mentions_prefix (get_equal_expressions pfs lb)
+              with
+              | [ w ] -> follow la w
+              | _ -> None))
+    | _ -> None
 
 let prefix_catch pfs (x : Expr.t) (y : string) =
   match x with
@@ -1145,17 +1125,26 @@ and reduce_lexpr_loop
         L.tmi (fun fmt ->
             fmt "REDUCTION: LstSub(%a, %a, %a)" Expr.pp fle1 Expr.pp fle2
               Expr.pp fle3);
+        let open Utils.Syntaxes.Option in
+        let- () =
+          match (fle1, fle2, fle3) with
+          | _, _, Lit (Int z) when Z.equal z Z.zero ->
+              L.tmi (fun fmt -> fmt "Case 1");
+              Some (Expr.EList [])
+          | flx, Lit (Int z), UnOp (LstLen, l)
+            when Z.equal z Z.zero && Expr.equal flx l ->
+              L.tmi (fun fmt -> fmt "Case 2");
+              Some l
+          | NOp (LstCat, [ x ]), _, _ ->
+              L.tmi (fun fmt -> fmt "Case 3");
+              Some (f (LstSub (x, fle2, fle3)))
+          | _, UnOp (LstLen, lx), _ ->
+              let+ suffix = strip_list_prefix ~active:[] pfs lx fle1 in
+              L.tmi (fun fmt -> fmt "Case 7");
+              Expr.LstSub (suffix, Expr.zero_i, fle3)
+          | _ -> None
+        in
         match (fle1, fle2, fle3) with
-        | _, _, Lit (Int z) when Z.equal z Z.zero ->
-            L.tmi (fun fmt -> fmt "Case 1");
-            EList []
-        | flx, Lit (Int z), UnOp (LstLen, fle1)
-          when Z.equal z Z.zero && Expr.equal flx fle1 ->
-            L.tmi (fun fmt -> fmt "Case 2");
-            fle1
-        | NOp (LstCat, [ x ]), fle2, fle3 ->
-            L.tmi (fun fmt -> fmt "Case 3");
-            f (LstSub (x, fle2, fle3))
         | NOp (LstCat, flx :: _), Lit (Int z), UnOp (LstLen, fle1)
           when Z.equal z Z.zero && Expr.equal flx fle1 ->
             L.tmi (fun fmt -> fmt "Case 4");
@@ -1279,10 +1268,6 @@ and reduce_lexpr_loop
                 fmt "EQs: %a" Fmt.(brackets (list ~sep:comma Expr.pp)) eqs); *)
             Expr.list_sub ~lst:(Option.get first) ~start:(Expr.int 0)
               ~size:(Expr.int_z n)
-        | fle1, UnOp (LstLen, lx), fle3 when fst (list_prefix pfs lx fle1) ->
-            L.tmi (fun fmt -> fmt "Case 7");
-            let _, suffix = list_prefix pfs lx fle1 in
-            LstSub (suffix, Expr.zero_i, fle3)
         | fle1, Lit (Int z), UnOp (LstLen, LVar lx)
           when Z.equal z Z.zero
                && List.exists
