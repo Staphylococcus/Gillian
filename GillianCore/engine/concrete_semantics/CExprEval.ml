@@ -168,7 +168,7 @@ let evaluate_unop (op : UnOp.t) (lit : CVal.M.t) : CVal.M.t =
       raise (Exceptions.Unsupported "eval_unop concrete: set-to-list")
   | IsInt ->
       let x = as_num lit in
-      Bool (is_int x)
+      Bool (Float.is_integer x)
 
 let rec evaluate_binop
     (store : CStore.t)

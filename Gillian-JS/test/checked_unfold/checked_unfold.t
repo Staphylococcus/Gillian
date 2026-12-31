@@ -54,3 +54,13 @@ offers another witness or contains other concrete predicates.
   Verifying one spec of procedure otherWitness... f Failure
   $ grep -c "Couldn't satisfy postcondition" other
   1
+
+At c = 0.5 the product is integral. The second definition remains feasible
+and supplies no Leaf, so recovery cannot establish the requested output.
+
+  $ gillian-js verify -a cases.gil -l disabled --proc=fractional > fractional
+  [1]
+  $ grep '^Verifying one spec' fractional
+  Verifying one spec of procedure fractional... f Failure
+  $ grep -c 'Unfold of Leaf: the out-parameter #v' fractional
+  1

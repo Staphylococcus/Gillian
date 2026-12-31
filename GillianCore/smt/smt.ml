@@ -1370,13 +1370,35 @@ let encode_quantified_expr
   let expr = mk_quant quantified_vars encoded_assertion in
   native ~consts ~extra_asrts BooleanType expr
 
+(* This identity holds for SMT reals. Keep it inside the encoder so that
+   evaluating a GIL operation still rounds before conversion. *)
+let rec integer_form facts (e : Expr.t) : Expr.t option =
+  let binary op l r =
+    let* l = integer_form facts l in
+    let+ r = integer_form facts r in
+    Expr.BinOp (l, op, r)
+  in
+  match e with
+  | Lit (Num n) when Float.is_integer n -> Some (Expr.int_z (Z.of_float n))
+  | UnOp (IntToNum, i) -> Some i
+  | LVar _ when Expr.Set.mem (UnOp (IsInt, e)) facts ->
+      Some (UnOp (NumToInt, e))
+  | UnOp (FUnaryMinus, x) ->
+      let+ x = integer_form facts x in
+      Expr.UnOp (IUnaryMinus, x)
+  | BinOp (l, FPlus, r) -> binary IPlus l r
+  | BinOp (l, FMinus, r) -> binary IMinus l r
+  | BinOp (l, FTimes, r) -> binary ITimes l r
+  | _ -> None
+
 let rec encode_logical_expression
+    ~facts
     ~(gamma : typenv)
     ~(llen_lvars : SS.t)
     ~(list_elem_vars : SS.t)
     (le : Expr.t) : Encoding.t =
   let open Encoding in
-  let f = encode_logical_expression ~gamma ~llen_lvars ~list_elem_vars in
+  let f = encode_logical_expression ~facts ~gamma ~llen_lvars ~list_elem_vars in
 
   match le with
   | Lit lit -> encode_lit lit
@@ -1395,6 +1417,13 @@ let rec encode_logical_expression
       make_const ~typ kind var
   | ALoc var -> native_const ObjectType var
   | PVar _ -> exceptf "HORROR: Program variable in pure formula"
+  | UnOp (((NumToInt | IsInt) as op), ((UnOp _ | BinOp _) as x)) -> (
+      match integer_form facts x with
+      | None -> encode_unop ~llen_lvars ~e:x op (f x)
+      | Some i ->
+          let>- value = get_int (f i) in
+          if op = IsInt then bool_k true >- BooleanType
+          else value.expr >- IntType)
   | UnOp (op, le) -> encode_unop ~llen_lvars ~e:le op (f le)
   | BinOp (le1, op, le2) -> encode_binop op (f le1) (f le2)
   | NOp (SetUnion, les) ->
@@ -1431,10 +1460,12 @@ let rec encode_logical_expression
       let>- len = get_int len in
       seq_extract lst.expr start.expr len.expr >- ListType
   | Exists (bt, e) ->
-      encode_quantified_expr ~encode_expr:encode_logical_expression
+      encode_quantified_expr
+        ~encode_expr:(encode_logical_expression ~facts:Expr.Set.empty)
         ~mk_quant:exists ~gamma ~llen_lvars ~list_elem_vars bt e
   | ForAll (bt, e) ->
-      encode_quantified_expr ~encode_expr:encode_logical_expression
+      encode_quantified_expr
+        ~encode_expr:(encode_logical_expression ~facts:Expr.Set.empty)
         ~mk_quant:forall ~gamma ~llen_lvars ~list_elem_vars bt e
   | FuncApp (name, les) ->
       let param_types =
@@ -1483,8 +1514,10 @@ let rec encode_logical_expression
                (* TODO: How to handle extra aserts involving bound vars?? *)
                (* Using ite and mapping to undefined values when extra asrts are false cases queries to time out *)
                let _, _, encoded =
-                 encode_bound_expr ~encode_expr:encode_logical_expression ~gamma
-                   ~llen_lvars ~list_elem_vars bts e
+                 encode_bound_expr
+                   ~encode_expr:
+                     (encode_logical_expression ~facts:Expr.Set.empty)
+                   ~gamma ~llen_lvars ~list_elem_vars bts e
                in
                let encoded = extend_wrap encoded in
                let fields =
@@ -1542,8 +1575,8 @@ and require_usr_functions () =
         in
         let enc =
           Encoding.extend_wrap
-          @@ encode_logical_expression ~gamma ~llen_lvars:SS.empty
-               ~list_elem_vars:SS.empty f.func_definition
+          @@ encode_logical_expression ~facts:Expr.Set.empty ~gamma
+               ~llen_lvars:SS.empty ~list_elem_vars:SS.empty f.func_definition
         in
         let body =
           match enc.extra_asrts with
@@ -1580,12 +1613,13 @@ and require_usr_functions () =
       require_usr_functions ()
 
 let encode_assertion_top_level
+    ~facts
     ~(gamma : typenv)
     ~(llen_lvars : SS.t)
     ~(list_elem_vars : SS.t)
     (a : Expr.t) : Encoding.t =
   try
-    encode_logical_expression ~gamma ~llen_lvars ~list_elem_vars
+    encode_logical_expression ~facts ~gamma ~llen_lvars ~list_elem_vars
       (Expr.push_in_negations a)
   with e ->
     let s = Printexc.to_string e in
@@ -1666,7 +1700,9 @@ let encode_assertions_needs_handler (fs : Expr.Set.t) (gamma : typenv) :
   let list_elem_vars = lvars_as_list_elements fs in
   let encoded =
     Expr.Set.elements fs
-    |> List.map (encode_assertion_top_level ~gamma ~llen_lvars ~list_elem_vars)
+    |> List.map
+         (encode_assertion_top_level ~facts:fs ~gamma ~llen_lvars
+            ~list_elem_vars)
   in
   let consts =
     Hashtbl.fold

@@ -823,74 +823,125 @@ let find_list_length_eqs (pfs : PFS.t) (e : Expr.t) : Cint.t list =
   in
   List.rev found_lengths
 
-let rec reduce_binop_inttonum_const
-    matching
-    reduce_lvars
-    pfs
-    gamma
-    (l : Expr.t)
-    (r : Expr.t)
-    (op : BinOp.t) : Expr.t option =
-  let open Utils.Syntaxes.Option in
-  let f = reduce_lexpr_loop ~matching ~reduce_lvars pfs gamma in
-  match (l, r) with
-  | Lit (Num x), UnOp (IntToNum, e) -> (
-      let* () = if snd (modf x) = 0.0 then Some () else None in
-      let l = Expr.Lit (Int (Z.of_float x)) in
-      let r = f e in
-      let+ wrap, op =
-        BinOp.(
-          match op with
-          | Equal -> Some (false, Equal)
-          | FLessThan -> Some (false, ILessThan)
-          | FLessThanEqual -> Some (false, ILessThanEqual)
-          | FPlus -> Some (true, IPlus)
-          | FMinus -> Some (true, IMinus)
-          | FTimes -> Some (true, ITimes)
-          | BitwiseAndF -> Some (true, BitwiseAnd)
-          | BitwiseOrF -> Some (true, BitwiseOr)
-          | BitwiseXorF -> Some (true, BitwiseXor)
-          | LeftShiftF -> Some (true, LeftShiftF)
-          | SignedRightShiftF -> Some (true, SignedRightShift)
-          | UnsignedRightShiftF -> Some (true, UnsignedRightShift)
-          | _ -> None)
-      in
-      let res = Expr.BinOp (l, op, r) in
-      match wrap with
-      | true -> Expr.UnOp (IntToNum, res)
-      | false -> res)
-  | UnOp (IntToNum, e), Lit (Num x) -> (
-      let* () = if snd (modf x) = 0.0 then Some () else None in
-      let r = Expr.Lit (Int (Z.of_float x)) in
-      let l = f e in
-      let+ wrap, op =
-        BinOp.(
-          match op with
-          | Equal -> Some (false, Equal)
-          | FLessThan -> Some (false, ILessThan)
-          | FLessThanEqual -> Some (false, ILessThanEqual)
-          | FPlus -> Some (true, IPlus)
-          | FMinus -> Some (true, IMinus)
-          | FTimes -> Some (true, ITimes)
-          | BitwiseAndF -> Some (true, BitwiseAnd)
-          | BitwiseOrF -> Some (true, BitwiseOr)
-          | BitwiseXorF -> Some (true, BitwiseXor)
-          | LeftShiftF -> Some (true, LeftShiftF)
-          | SignedRightShiftF -> Some (true, SignedRightShift)
-          | UnsignedRightShiftF -> Some (true, UnsignedRightShift)
-          | _ -> None)
-      in
-      let res = Expr.BinOp (l, op, r) in
-      match wrap with
-      | true -> Expr.UnOp (IntToNum, res)
-      | false -> res)
-  | _ -> None
+module Integral = struct
+  type t = { exact : Expr.t option; lo : Z.t; hi : Z.t }
+
+  let limit = Z.shift_left Z.one 53
+  let max_finite = Z.of_float Float.max_float
+
+  (* Rounding is monotone and preserves integrality until overflow. Only
+     retain an integer expression when every intermediate was exact. *)
+  let make exact lo hi =
+    if Z.gt lo hi then None
+    else if Z.leq (Z.neg limit) lo && Z.leq hi limit then Some { exact; lo; hi }
+    else
+      let l = Z.to_float lo and h = Z.to_float hi in
+      if Float.is_finite l && Float.is_finite h then
+        Some { exact = None; lo = Z.of_float l; hi = Z.of_float h }
+      else None
+
+  let constant z = make (Some (Expr.int_z z)) z z
+
+  let bounds pfs e ~max_abs =
+    let lower =
+      match e with
+      | Expr.UnOp (LstLen, _) -> Z.zero
+      | _ -> Z.neg max_abs
+    in
+    let literal = function
+      | Expr.Lit (Int i) -> Some i
+      | Lit (Num n) when Float.is_integer n -> Some (Z.of_float n)
+      | _ -> None
+    in
+    PFS.fold_left
+      (fun ((lo, hi) as acc) (fact : Expr.t) ->
+        match fact with
+        | BinOp
+            ( l,
+              ((FLessThan | FLessThanEqual | ILessThan | ILessThanEqual | Equal)
+               as op),
+              r )
+          when Expr.equal l e || Expr.equal r e -> (
+            let left = Expr.equal l e in
+            match literal (if left then r else l) with
+            | None -> acc
+            | Some z -> (
+                match op with
+                | Equal -> (Z.max lo z, Z.min hi z)
+                | ILessThan | FLessThan ->
+                    if left then (lo, Z.min hi (Z.pred z))
+                    else (Z.max lo (Z.succ z), hi)
+                | _ -> if left then (lo, Z.min hi z) else (Z.max lo z, hi)))
+        | _ -> acc)
+      (lower, max_abs) pfs
+
+  let of_int pfs e =
+    match e with
+    | Expr.Lit (Int z) -> constant z
+    | _ ->
+        let lo, hi = bounds pfs e ~max_abs:(Z.shift_left Z.one 1024) in
+        make (Some e) lo hi
+
+  let compare_embedding (l : Expr.t) op (r : Expr.t) =
+    let open Utils.Syntaxes.Option in
+    let* op =
+      match op with
+      | BinOp.Equal -> Some BinOp.Equal
+      | FLessThan -> Some ILessThan
+      | FLessThanEqual -> Some ILessThanEqual
+      | _ -> None
+    in
+    let unique n = Float.is_integer n && Float.abs n < 0x1p53 in
+    match (l, r) with
+    | Lit (Num n), UnOp (IntToNum, i) when unique n ->
+        Some (Expr.BinOp (Expr.int_z (Z.of_float n), op, i))
+    | UnOp (IntToNum, i), Lit (Num n) when unique n ->
+        Some (Expr.BinOp (i, op, Expr.int_z (Z.of_float n)))
+    | _ -> None
+
+  let rec derive pfs (e : Expr.t) =
+    let open Utils.Syntaxes.Option in
+    match e with
+    | Lit (Num n) when Float.is_integer n -> constant (Z.of_float n)
+    | UnOp (IntToNum, i) -> of_int pfs i
+    | UnOp (FUnaryMinus, x) ->
+        let* a = operand pfs x in
+        make
+          (Option.map (fun v -> Expr.UnOp (IUnaryMinus, v)) a.exact)
+          (Z.neg a.hi) (Z.neg a.lo)
+    | BinOp (x, ((FPlus | FMinus | FTimes) as op), y) -> (
+        let* a = operand pfs x in
+        let* b = operand pfs y in
+        let combine op =
+          let* x = a.exact in
+          let+ y = b.exact in
+          Expr.BinOp (x, op, y)
+        in
+        match op with
+        | FPlus -> make (combine IPlus) (Z.add a.lo b.lo) (Z.add a.hi b.hi)
+        | FMinus -> make (combine IMinus) (Z.sub a.lo b.hi) (Z.sub a.hi b.lo)
+        | _ ->
+            let ll = Z.mul a.lo b.lo and lh = Z.mul a.lo b.hi in
+            let hl = Z.mul a.hi b.lo and hh = Z.mul a.hi b.hi in
+            make (combine ITimes)
+              (Z.min (Z.min ll lh) (Z.min hl hh))
+              (Z.max (Z.max ll lh) (Z.max hl hh)))
+    | _ -> None
+
+  and operand pfs e =
+    match e with
+    | (Expr.LVar _ | PVar _) when PFS.mem pfs (UnOp (IsInt, e)) ->
+        let lo, hi = bounds pfs e ~max_abs:max_finite in
+        make (Some (UnOp (NumToInt, e))) lo hi
+    | _ -> derive pfs e
+end
+
+(* TODO: can this whole mess be removed since we did sth similar with formulae? *)
 
 (** Reduction of logical expressions
     - gamma is used for:
     - pfs are used for: Car, Cdr, SetDiff *)
-(* TODO: can this whole mess be removed since we did sth similar with formulae? *)
-and reduce_lexpr_loop
+let rec reduce_lexpr_loop
     ?(matching = false)
     ?(reduce_lvars = false)
     ?(fuel = 20)
@@ -1407,51 +1458,25 @@ and reduce_lexpr_loop
                  UnOp
        ------------------------- *)
     (* Cancelling *)
-    | UnOp (NumToInt, UnOp (IntToNum, e))
     | UnOp (FUnaryMinus, UnOp (FUnaryMinus, e))
     | UnOp (IUnaryMinus, UnOp (IUnaryMinus, e))
     | UnOp (LstLen, BinOp (_, LstRepeat, e))
     | UnOp (LstLen, LstSub (_, _, e)) -> e
-    | UnOp (IntToNum, UnOp (NumToInt, le)) when PFS.mem pfs (UnOp (IsInt, le))
-      -> le
     (* Conversions *)
-    | UnOp (IntToNum, BinOp (le1, IPlus, le2)) ->
-        BinOp (UnOp (IntToNum, le1), FPlus, UnOp (IntToNum, le2))
-    | UnOp (IntToNum, UnOp (LstLen, x))
-      when List.length
-             (get_equal_expressions pfs (UnOp (LstLen, x))
-             |> List.filter (fun x ->
-                    match x with
-                    | Expr.UnOp (NumToInt, _) -> true
-                    | _ -> false))
-           = 1 -> (
-        L.verbose (fun fmt -> fmt "l-len conversion: %a" Expr.pp le);
-        let eqs =
-          get_equal_expressions pfs (UnOp (LstLen, x))
-          |> List.filter (fun x ->
-                 match x with
-                 | Expr.UnOp (NumToInt, _) -> true
-                 | _ -> false)
-        in
-        match List.hd eqs with
-        | UnOp (NumToInt, e) -> e
-        | _ -> raise (ReductionException (le, "Impossible")))
-    (* IsInt *)
-    | UnOp (IsInt, UnOp (IntToNum, _)) -> Lit (Bool true)
-    | UnOp (IsInt, Lit (Num n)) -> Lit (Bool (Float.is_integer n))
-    | UnOp (IsInt, BinOp (le', FPlus, re'))
-    | UnOp (IsInt, BinOp (le', FMinus, re'))
-    | UnOp (IsInt, BinOp (le', FTimes, re')) ->
-        let resl = f (UnOp (IsInt, le')) in
-        L.verbose (fun fmt ->
-            fmt "is_int_reduction: %a\n\tlhs: %a" Expr.pp le Expr.pp resl);
-        if resl = Lit (Bool true) || PFS.mem pfs resl then UnOp (IsInt, re')
-        else
-          let resr = f (UnOp (IsInt, re')) in
-          L.verbose (fun fmt -> fmt "\trhs: %a" Expr.pp resr);
-          if f (UnOp (IsInt, re')) = Lit (Bool true) || PFS.mem pfs resr then
-            UnOp (IsInt, le')
-          else le
+    | UnOp
+        ( ((NumToInt | IsInt) as op),
+          (( BinOp (_, (FPlus | FMinus | FTimes), _)
+           | UnOp ((IntToNum | FUnaryMinus), _) ) as x) ) -> (
+        match Integral.derive pfs x with
+        | Some _ when op = IsInt -> Expr.true_
+        | Some { exact = Some i; _ } -> i
+        | _ when Expr.is_concrete x -> UnOp (op, f x)
+        | _ -> (
+            match (op, x) with
+            | IsInt, UnOp (FUnaryMinus, e)
+            | IsInt, BinOp (Lit (Num (1. | -1.)), FTimes, e)
+            | IsInt, BinOp (e, FTimes, Lit (Num (1. | -1.))) -> UnOp (IsInt, e)
+            | _ -> le))
     (* Number-to-string-to-number-to-string-to... *)
     | UnOp (ToNumberOp, UnOp (ToStringOp, le)) -> (
         let fle = f le in
@@ -1540,12 +1565,6 @@ and reduce_lexpr_loop
             simplify_num_arithmetic_lexpr pfs gamma def
         | IUnaryMinus, _ when lexpr_is_int ~gamma def ->
             simplify_int_arithmetic_lexpr pfs gamma def
-        (* IsInt *)
-        | IsInt, UnOp (IntToNum, e) -> (
-            match Typing.type_lexpr gamma e with
-            | Some IntType, _ -> Expr.true_
-            | Some _, _ -> Expr.false_
-            | None, _ -> BinOp (UnOp (TypeOf, e), Equal, Lit (Type IntType)))
         | _, _ -> def)
     (* -------------------------
                  NOp
@@ -1644,7 +1663,6 @@ and reduce_lexpr_loop
     | BinOp (UnOp (BitwiseNot, e1), Equal, UnOp (BitwiseNot, e2))
     | BinOp (UnOp (Not, e1), Equal, UnOp (Not, e2))
     | BinOp (UnOp (LstRev, e1), Equal, UnOp (LstRev, e2))
-    | BinOp (UnOp (IntToNum, e1), Equal, UnOp (IntToNum, e2))
     | BinOp (UnOp (ToStringOp, e1), Equal, UnOp (ToStringOp, e2)) ->
         BinOp (e1, Equal, e2)
     (* BinOps: Equalities (locations) *)
@@ -1768,13 +1786,8 @@ and reduce_lexpr_loop
         (* x + (-y) = 0i <=> x = y *)
         (BinOp (LVar x, IPlus, UnOp (IUnaryMinus, LVar y)), Equal, Lit (Int z))
       when Z.equal z Z.zero -> BinOp (LVar x, Equal, LVar y)
-    | BinOp (BinOp (Lit (Num x), FPlus, LVar y), Equal, LVar z)
-      when x <> 0. && String.equal y z -> Expr.false_
     | BinOp (BinOp (Lit (Int x), IPlus, LVar y), Equal, LVar z)
       when (not (Z.equal x Z.zero)) && String.equal y z -> Expr.false_
-    (* FIXME: INTEGER BYTE-BY-BYTE BREAKDOWN *)
-    (* 256 * b1 + b0 = n /\ b0,b1 ∈ [0;256[ <==> b1 = n/256 /\ b0 = n-b1
-       Opale: The b0 = n-b1 bit is weird?? Why not mod? *)
     | BinOp
         ( Lit (Int n),
           Equal,
@@ -1782,20 +1795,6 @@ and reduce_lexpr_loop
             ( BinOp (Lit (Int tfs), ITimes, (LVar _ as b1)),
               IPlus,
               (LVar _ as b0) ) )
-      when (*top_level &&*)
-           Z.equal tfs _256
-           && PFS.mem pfs (BinOp (Expr.zero_i, ILessThanEqual, b0))
-           && PFS.mem pfs (BinOp (Expr.zero_i, ILessThanEqual, b1))
-           && PFS.mem pfs (BinOp (b0, ILessThan, Lit (Int _256)))
-           && PFS.mem pfs (BinOp (b1, ILessThan, Lit (Int _256))) ->
-        if Z.gt n _65535 then Expr.false_
-        else
-          let vb1 = Z.div n _256 in
-          let vb0 = Z.sub n vb1 in
-          BinOp
-            ( BinOp (b1, Equal, Lit (Int vb1)),
-              And,
-              BinOp (b0, Equal, Lit (Int vb0)) )
     | BinOp
         ( BinOp
             ( BinOp (Lit (Int tfs), ITimes, (LVar _ as b1)),
@@ -1803,16 +1802,14 @@ and reduce_lexpr_loop
               (LVar _ as b0) ),
           Equal,
           Lit (Int n) )
-      when (*top_level &&*)
-           Z.equal tfs _256
+      when Z.equal tfs _256
            && PFS.mem pfs (BinOp (Expr.zero_i, ILessThanEqual, b0))
            && PFS.mem pfs (BinOp (Expr.zero_i, ILessThanEqual, b1))
            && PFS.mem pfs (BinOp (b0, ILessThan, Lit (Int _256)))
            && PFS.mem pfs (BinOp (b1, ILessThan, Lit (Int _256))) ->
-        if Z.gt n _65535 then Expr.false_
+        if Z.sign n < 0 || Z.gt n _65535 then Expr.false_
         else
-          let vb1 = Z.div n _256 in
-          let vb0 = Z.sub n vb1 in
+          let vb1, vb0 = Z.div_rem n _256 in
           BinOp
             ( BinOp (b1, Equal, Lit (Int vb1)),
               And,
@@ -2072,10 +2069,7 @@ and reduce_lexpr_loop
               | e -> raise e)
           | _ -> None
         in
-        let- () =
-          reduce_binop_inttonum_const matching reduce_lvars pfs gamma flel fler
-            op
-        in
+        let- () = Integral.compare_embedding flel op fler in
         match op with
         | Equal when Expr.equal flel fler -> Expr.true_
         | Equal -> (
@@ -2138,11 +2132,6 @@ and reduce_lexpr_loop
                 | None, Some _, (Lit (LList _) | EList _), _ -> Expr.false_
                 | Some _, None, _, (Lit (LList _) | EList _) -> Expr.false_
                 | _ -> def)
-            (* FPlus theory -> theory? I would not go that far *)
-            | _, _ when is_type Type.NumberType t1 && is_type Type.NumberType t2
-              ->
-                let success, le1', le2' = Cnum.cut flel fler in
-                if success then BinOp (le1', Equal, le2') else def
             | le1, le2 when is_type Type.IntType t1 && is_type Type.IntType t2
               ->
                 let success, le1', le2' = Cint.cut le1 le2 in

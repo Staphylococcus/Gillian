@@ -189,3 +189,16 @@ proc branchingFrame(c) {
   ret := true;
   return
 };
+
+nounfold pred Fractional(n, c; value) :
+  (c == 0) * Leaf(0, value),
+  (0 <# c) * (c <# 1) * (is_int (n * c)) * (value == 1);
+
+spec fractional(c)
+[[ (c == #c) * types(#c: Num) * Fractional(2, #c, #v) ]]
+[[ (#v == 0) ]] normal
+proc fractional(c) {
+  unfold Leaf(0, #v);
+  ret := true;
+  return
+};
