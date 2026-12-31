@@ -1,0 +1,191 @@
+nounfold pred Leaf(n; value) :
+  (n == 0) * (value == 0);
+
+nounfold pred Pending(n) :
+  (0 <# n);
+  facts: (0 <# n);
+
+nounfold pred Wrapper(n, complete; value) :
+  (complete == true) * Leaf(n, value),
+  (complete == false) * Pending(n);
+
+spec expose(c)
+[[ (c == #complete) * Wrapper(0, #complete, #value) ]]
+[[ (#value == 0) ]] normal
+proc expose(c) {
+  unfold Leaf(0, #value);
+  ret := true;
+  return
+};
+
+nounfold pred Either(n, side; value) :
+  (side == true) * Leaf(n, value),
+  (side == false) * Leaf(n, value);
+
+spec both(c)
+[[ (c == #side) * Either(0, #side, #value) ]]
+[[ (#value == 0) ]] normal
+proc both(c) {
+  unfold Leaf(0, #value);
+  ret := true;
+  return
+};
+
+nounfold pred Partial(n, side; value) :
+  (side == true) * Leaf(n, value),
+  (side == false) * (value == 1);
+
+spec missing(c)
+[[ (c == #side) * Partial(0, #side, #value) ]]
+[[ (#value == 0) ]] normal
+proc missing(c) {
+  unfold Leaf(0, #value);
+  ret := true;
+  return
+};
+
+nounfold pred TypeFailure(n, side; value) :
+  (side == true) * Leaf(n, value),
+  (side == false) * types(n: Str) * (value == 1);
+
+spec unresolved(c)
+[[ (c == #side) * TypeFailure(0, #side, #value) ]]
+[[ (#value == 0) ]] normal
+proc unresolved(c) {
+  unfold Leaf(0, #value);
+  ret := true;
+  return
+};
+
+spec excluded(c)
+[[ (c == #side) * Wrapper(0, false, #value) ]]
+[[ (#value == 1) ]] normal
+proc excluded(c) {
+  unfold Leaf(0, #value);
+  ret := true;
+  return
+};
+
+spec wrong(c)
+[[ (c == #side) * Wrapper(0, #side, #value) ]]
+[[ emp ]] normal
+proc wrong(c) {
+  unfold Leaf(0, 1);
+  ret := true;
+  return
+};
+
+spec direct(c)
+[[ (c == #side) * Leaf(0, #value) * Either(0, #side, #other) ]]
+[[ (#value == 0) * Either(0, #side, #other) ]] normal
+proc direct(c) {
+  unfold Leaf(0, #value);
+  ret := true;
+  return
+};
+
+spec fallback(c)
+[[ (c == #side) * Partial(0, #side, #other) ]]
+[[ (#fresh == 0) * Partial(0, #side, #other) ]] normal
+proc fallback(c) {
+  unfold Leaf(0, #fresh);
+  ret := true;
+  return
+};
+
+nounfold pred Choice(n; value) :
+  (n == 0) * (value == 0),
+  (n == 0) * (value == 1);
+
+nounfold pred Box(n; value) :
+  Choice(n, value);
+
+spec choose(c)
+[[ (c == #value) * Box(0, #value) ]]
+[[ ((#value == 0) or (#value == 1)) ]] normal
+proc choose(c) {
+  unfold Choice(0, #value);
+  ret := true;
+  return
+};
+
+nounfold pred Pair(n; value, second) :
+  (n == 0) * (value == 0) * (second == 1);
+
+nounfold pred Paired(n, side; value) :
+  (side == true) * Pair(n, value, #out),
+  (side == false) * Pair(n, value, #out);
+
+spec freshOut(c)
+[[ (c == #side) * Paired(0, #side, #other) ]]
+[[ (#fresh == 1) * (#other == 0) ]] normal
+proc freshOut(c) {
+  unfold Pair(0, #other, #fresh);
+  ret := true;
+  return
+};
+
+spec equivalent(c)
+[[ (c == #n) * (0 <=# #n) * (#n <=# 0) * Wrapper(#n, true, #value) ]]
+[[ (#value == 0) ]] normal
+proc equivalent(c) {
+  unfold Leaf(0, #value);
+  ret := true;
+  return
+};
+
+spec oneSided(c)
+[[ (c == #value) * Box(0, #value) ]]
+[[ (#value == 0) ]] normal
+proc oneSided(c) {
+  unfold Choice(0, #value);
+  ret := true;
+  return
+};
+
+nounfold pred WrappedChoice(n, c; value) :
+  (value == 1) * Choice(n, value);
+
+spec witness(c)
+[[ (c == #c) * WrappedChoice(0, #c, #v) ]]
+[[ (#fresh == 0) ]] normal
+proc witness(c) {
+  unfold Choice(0, #fresh);
+  ret := true;
+  return
+};
+
+spec otherWitness(c)
+[[ (c == #c) * WrappedChoice(0, #c, #v) ]]
+[[ (#fresh == 1) ]] normal
+proc otherWitness(c) {
+  unfold Choice(0, #fresh);
+  ret := true;
+  return
+};
+
+abstract pred Opaque(n; value);
+
+nounfold pred WithOpaque(n, c; value) :
+  Leaf(n, value) * Opaque(0, #extra);
+
+nounfold pred WithChoice(n, c; value) :
+  Leaf(n, value) * Choice(0, #extra);
+
+spec abstractFrame(c)
+[[ (c == #c) * WithOpaque(0, #c, #v) ]]
+[[ (#fresh == 0) * WithOpaque(0, #c, #v) ]] normal
+proc abstractFrame(c) {
+  unfold Leaf(0, #fresh);
+  ret := true;
+  return
+};
+
+spec branchingFrame(c)
+[[ (c == #c) * WithChoice(0, #c, #v) ]]
+[[ (#fresh == 0) * WithChoice(0, #c, #v) ]] normal
+proc branchingFrame(c) {
+  unfold Leaf(0, #fresh);
+  ret := true;
+  return
+};

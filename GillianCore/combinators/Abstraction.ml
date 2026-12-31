@@ -697,6 +697,21 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
     in
     Logged_mstate.{ ms; lifted }
 
+  let predicate_facts (pred : Pred.t) args =
+    let params = List.map (fun p -> Expr.PVar (fst p)) pred.pred_params in
+    let substitutor =
+      List.fold_left2
+        (fun acc param arg ->
+          fun le ->
+           Expr.subst_expr_for_expr ~to_subst:param ~subst_with:arg (acc le))
+        Fun.id params args
+    in
+    List.map substitutor pred.pred_facts
+
+  let predicate_subst (pred : Pred.t) args =
+    let params = List.map (fun (x, _) -> Expr.PVar x) pred.pred_params in
+    SVal.SESubst.init (List_utils.right_combine params args)
+
   let rec mem_ops : (mstate, err_t) W.ops =
     {
       assume_pure =
@@ -869,21 +884,7 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
       mstate list =
     L.verbose (fun fmt -> fmt "Predicate assertion.");
     let pred_def = get_def name in
-    let facts =
-      (* We're in charge of substituting the facts definition with the
-         arguments of the predicate *)
-      let params =
-        List.map (fun p -> Expr.PVar (fst p)) pred_def.pred.pred_params
-      in
-      let substitutor =
-        List.fold_left2
-          (fun acc param arg ->
-            fun le ->
-             Expr.subst_expr_for_expr ~to_subst:param ~subst_with:arg (acc le))
-          Fun.id params args
-      in
-      List.map substitutor pred_def.pred.pred_facts
-    in
+    let facts = predicate_facts pred_def.pred args in
     let ms_opt =
       match facts with
       | [] -> Some ms
@@ -999,7 +1000,6 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
       (args : Expr.t list) : (SVal.SESubst.t * mstate, err_t) Res_list.t =
     let pred_defs = MP.get_pred_defs () in
     let pred = MP.get_pred_def pred_defs pname in
-    let params = List.map (fun (x, _) -> Expr.PVar x) pred.pred.pred_params in
     let open Res_list.Syntax in
     let** ms =
       match pred.pred.pred_guard with
@@ -1015,7 +1015,7 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
           in
           s
     in
-    let subst_i = SVal.SESubst.init (List_utils.right_combine params args) in
+    let subst_i = predicate_subst pred.pred args in
     L.verbose (fun m ->
         m "unfold with unfold_info with additional bindings@\n%a@\n"
           Fmt.(Dump.list (pair string string))
@@ -1883,6 +1883,105 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
     if List.for_all Option.is_none es_outs then Res_list.return (ms, SS.empty)
     else aux ms SS.empty es_outs vs_outs
 
+  type definition_outcome = Produced of mstate | Excluded | Unresolved
+
+  (* A failed production is not an infeasibility proof. Check only necessary
+     conditions of this definition against the state before production. *)
+  let contradicts_definition ms subst def =
+    let conditions =
+      SVal.SESubst.substitute_asrt (SVal.SESubst.copy subst) ~partial:false def
+      |> List.concat_map (function
+           | Asrt.Pure f -> [ f ]
+           | CorePred (name, ins, outs) -> (
+               match Asrt.as_user_pred_name name with
+               | Some name -> predicate_facts (get_def name).pred (ins @ outs)
+               | None -> [])
+           | Emp | Types _ -> [])
+    in
+    not
+      (FOSolver.check_satisfiability ~matching:true
+         (conditions @ PFS.to_list (full_pfs ms.pc))
+         (full_gamma ms.pc))
+
+  let produce_definition ms subst def =
+    (* Only these producers have at most one successor per atom. *)
+    let deterministic = function
+      | Asrt.Emp | Pure _ | Types _ -> true
+      | CorePred (name, _, _) -> Option.is_some (Asrt.as_user_pred_name name)
+    in
+    if not (List.for_all deterministic def) then Unresolved
+    else
+      match
+        W.produce mem_ops (copy_mstate ms) (SVal.SESubst.copy subst) def
+      with
+      | [ Ok state ] -> Produced state
+      | _ ->
+          if contradicts_definition ms subst def then Excluded else Unresolved
+
+  let checked_unfold ms (pred : Pred.t) subst continue =
+    let rec visit acc = function
+      | [] -> Some (List.rev acc)
+      | (_, def) :: rest -> (
+          match produce_definition ms subst def with
+          | Excluded -> visit acc rest
+          | Unresolved -> None
+          | Produced state ->
+              Option.bind (continue state) (fun results ->
+                  visit (List.rev_append results acc) rest))
+    in
+    if
+      pred.pred_abstract
+      || Option.is_some pred.pred_guard
+      || List.is_empty pred.pred_definitions
+    then None
+    else visit [] pred.pred_definitions
+
+  let expose_and_unfold ms (target : Pred.t) vs_ins vs finish =
+    let pname = target.pred_name in
+    let consume state =
+      match consume_upred ~no_auto_fold:true state pname vs with
+      | [ Ok (state, outs) ] ->
+          let subst =
+            predicate_subst target (Pred.combine_ins_outs target vs_ins outs)
+          in
+          checked_unfold state target subst (fun state ->
+              match finish state outs with
+              | [ Ok result ] -> Some [ result ]
+              | _ -> None)
+      | _ -> None
+    in
+    let try_wrapper ((name, args) as candidate) =
+      let pred = (get_def name).pred in
+      let subst = lazy (predicate_subst pred args) in
+      let calls_target = function
+        | Asrt.CorePred (n, ins, _) when Asrt.as_user_pred_name n = Some pname
+          ->
+            List.equal
+              (fun e v ->
+                match SVal.SESubst.subst_in_expr_opt (Lazy.force subst) e with
+                | Some e -> Expr.equal e v || equals ms e v
+                | None -> false)
+              ins vs_ins
+        | _ -> false
+      in
+      if
+        name = pname
+        || not
+             (List.exists
+                (fun (_, def) -> List.exists calls_target def)
+                pred.pred_definitions)
+      then None
+      else
+        let preds = Preds.init ms.st.preds in
+        if not pred.pred_pure then
+          ignore (Preds.pop preds (fun p -> p == candidate));
+        let ms = { ms with st = { ms.st with preds = Preds.to_list preds } } in
+        checked_unfold ms pred (Lazy.force subst) consume
+    in
+    try List.find_map try_wrapper ms.st.preds
+    with Reduction.ReductionException _ | Smt.SMT_unknown | Smt.SMT_error _ ->
+      None
+
   (* The predicate-manipulating SL commands arrive as reserved actions with
      the [SLCmd] encoding; the state has already evaluated the
      store-dependent sub-expressions. *)
@@ -1901,7 +2000,7 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
         in
         fold ~additional_bindings ~match_kind:W.LogicCommand ~state:ms pred les
         |> no_rets
-    | Some (Unfold (pname, les, additional_bindings, b)) ->
+    | Some (Unfold (pname, les, additional_bindings, b)) -> (
         (* 1) We retrieve the definition of the predicate to unfold and make
            sure it is not abstract and hence can be unfolded. *)
         let pred = get_def pname in
@@ -1918,34 +2017,55 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
                (Containers.SS.of_list (SLCmd.known_lvars args))
                (Lazy.force (known_lvars ms)))
         in
-        (* 3) We consume the predicate from the state. *)
-        let cons_res = consume_upred ~no_auto_fold:false ms pname vs in
-        let () =
-          match (cons_res, !Config.under_approximation) with
-          | [], false ->
-              Fmt.failwith
-                "HORROR - unfold vanished while consuming folded predicate: %s"
-                pname
-          | _ -> ()
+        let finish state outs =
+          let++ state, bound =
+            assert_unfold_outs ~known state pname es_outs outs
+          in
+          (state, [ SLCmd.enc_bound_lvars (Containers.SS.elements bound) ])
         in
-        let** ms', vs' = cons_res in
-        L.verbose (fun m ->
-            m "@[<h>Returned values: %a@]" Fmt.(list ~sep:comma Expr.pp) vs');
-        let vs = Pred.combine_ins_outs pred.pred vs_ins vs' in
-        L.verbose (fun m -> m "@[<h>Unfold about to happen with rec %b@]" b);
-        let** ms'' =
-          if b then rec_unfold ms' pname vs
-          else
-            let** _, ms'' = unfold ?additional_bindings ms' pname vs in
-            Res_list.return ms''
+        let ordinary cons_res =
+          let () =
+            match (cons_res, !Config.under_approximation) with
+            | [], false ->
+                Fmt.failwith
+                  "HORROR - unfold vanished while consuming folded predicate: \
+                   %s"
+                  pname
+            | _ -> ()
+          in
+          let** ms', vs' = cons_res in
+          L.verbose (fun m ->
+              m "@[<h>Returned values: %a@]" Fmt.(list ~sep:comma Expr.pp) vs');
+          let vs = Pred.combine_ins_outs pred.pred vs_ins vs' in
+          L.verbose (fun m -> m "@[<h>Unfold about to happen with rec %b@]" b);
+          let** ms'' =
+            if b then rec_unfold ms' pname vs
+            else
+              let** _, ms'' = unfold ?additional_bindings ms' pname vs in
+              Res_list.return ms''
+          in
+          finish ms'' vs'
         in
-        (* 4) The out-expressions that were given are asserted equal to the
-           values of the predicate we found; an out-expression that is a
-           logical variable nothing was known about is thereby bound. Those
-           bindings are what the action returns, as they are only of use to the
-           state above, which has to keep them from being simplified away. *)
-        let++ ms'', bound = assert_unfold_outs ~known ms'' pname es_outs vs' in
-        (ms'', [ SLCmd.enc_bound_lvars (Containers.SS.elements bound) ])
+        let auto_fold state =
+          ordinary (consume_upred ~no_auto_fold:false state pname vs)
+        in
+        if
+          b
+          || Option.is_some additional_bindings
+          || !Config.manual_proof
+          || not (recovery_enabled ())
+        then auto_fold ms
+        else
+          match consume_upred ~no_auto_fold:true ms pname vs with
+          | [ Error (MissingUPred _) ] -> (
+              let results = auto_fold (copy_mstate ms) in
+              match results with
+              | Error _ :: _ when List.for_all Result.is_error results -> (
+                  match expose_and_unfold ms pred.pred vs_ins vs finish with
+                  | Some recovered -> List.map Result.ok recovered
+                  | None -> results)
+              | _ -> results)
+          | direct -> ordinary direct)
     | Some (GUnfold pname) -> unfold_all ms pname |> no_rets
     | Some (Package { lhs; rhs }) ->
         let++ ms' = package_wand ms { lhs; rhs } |> Res_list.of_list_res in
