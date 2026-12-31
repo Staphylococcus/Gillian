@@ -2842,6 +2842,73 @@ let relate_llen
       if result <> None then result else relate_llen_aux e llen lcat)
     None llens
 
+module Integer_equalities = struct
+  module Differences = Set.Make (struct
+    type t = Cint.t
+
+    let compare (x : t) (y : t) =
+      let c = Z.compare x.conc y.conc in
+      if c <> 0 then c else Expr.Map.compare Z.compare x.symb y.symb
+  end)
+
+  let of_pfs gamma pfs =
+    let gamma = Type_env.copy gamma in
+    let integer e = Typing.type_lexpr gamma e = (Some IntType, true) in
+    PFS.fold_left
+      (fun facts (pf : Expr.t) ->
+        match pf with
+        | BinOp (x, Equal, y) when integer x && integer y ->
+            let diff = Cint.minus (Cint.of_expr x) (Cint.of_expr y) in
+            facts |> Differences.add diff |> Differences.add (Cint.uminus diff)
+        | _ -> facts)
+      Differences.empty pfs
+
+  let proves facts x y =
+    let diff = Cint.minus x y in
+    (Z.equal diff.conc Z.zero && Expr.Map.is_empty diff.symb)
+    ||
+    let facts = Lazy.force facts in
+    Differences.mem diff facts
+    || Differences.exists
+         (fun d -> Differences.mem (Cint.minus diff d) facts)
+         facts
+end
+
+let longest_prefixes_first parts =
+  let rec loop acc rev_prefix length = function
+    | [] | [ _ ] -> acc
+    | part :: rest ->
+        let size =
+          match part with
+          | Expr.EList xs -> Expr.int (List.length xs)
+          | Lit (LList xs) -> Expr.int (List.length xs)
+          | _ -> Expr.UnOp (LstLen, part)
+        in
+        let length = Cint.plus length (Cint.of_expr size) in
+        let rev_prefix = part :: rev_prefix in
+        loop ((rev_prefix, length, rest) :: acc) rev_prefix length rest
+  in
+  loop [] [] (Cint.of_expr Expr.zero_i) parts
+
+let aligned_decomposition pfs gamma left right =
+  let facts = lazy (Integer_equalities.of_pfs gamma pfs) in
+  let cat = function
+    | [ x ] -> x
+    | xs -> Expr.NOp (LstCat, xs)
+  in
+  let equal xs ys = Expr.BinOp (cat xs, Equal, cat ys) in
+  let right = longest_prefixes_first right in
+  List.find_map
+    (fun (l, n, ls) ->
+      List.find_map
+        (fun (r, m, rs) ->
+          if Integer_equalities.proves facts n m then
+            let heads = equal (List.rev l) (List.rev r) in
+            Some (Expr.BinOp (heads, And, equal ls rs), Containers.SS.empty)
+          else None)
+        right)
+    (longest_prefixes_first left)
+
 let understand_lstcat
     (pfs : PFS.t)
     (gamma : Type_env.t)
@@ -2860,9 +2927,12 @@ let understand_lstcat
            "INTERNAL ERROR: understand_lstcat: empty or one-element \
             concatenation")
   | el :: _, er :: _ -> (
-      match relate_llen pfs gamma el rcat with
-      | Some result -> Some result
-      | None -> relate_llen pfs gamma er lcat)
+      match aligned_decomposition pfs gamma lcat rcat with
+      | Some _ as result -> result
+      | None -> (
+          match relate_llen pfs gamma el rcat with
+          | Some result -> Some result
+          | None -> relate_llen pfs gamma er lcat))
 
 exception PFSFalse
 exception WrongType
