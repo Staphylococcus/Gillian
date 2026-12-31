@@ -1,5 +1,6 @@
 let test_suites : unit Alcotest.test list =
   [
+    ("Reduction.ListPrefix", List_prefix.tests);
     ("Reduction.AlignedLists", Aligned_lists.tests);
     ("Gil_syntax.Reducers", Gil_syntax_tests.Visitors.tests);
     ("Reduction.Bounded", Bounded.tests);
