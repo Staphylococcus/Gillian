@@ -23,6 +23,12 @@ case "$1" in
     check='produc(e|tion)|admissibility'
     decisive=1
     verdict='(s f|f s) Failure' ;;
+  infeasible)
+    target='(assert (< (* $$x $$x) (/ 0 1)))'
+    proc=checkInfeasible
+    check=production
+    decisive=0
+    verdict='s Success' ;;
   matching)
     target='(assert (< (* $$x $$x) (/ 0 1)))'
     proc=checkSquare
