@@ -6,6 +6,21 @@ and preserve the decisive verdict, including both outcomes of checkChoice.
   $ sh check.sh matching control
   $ SMT_TIMEOUT=1000 sh check.sh matching retry
 
+Direct required checks stop verification on exhaustion. An optional
+countermodel can never overturn the failure that prompted it.
+
+  $ sh check.sh satisfiability control
+  $ sh check.sh satisfiability retry
+  $ sh check.sh satisfiability exhaust
+  $ sh check.sh entailment control
+  $ sh check.sh entailment retry
+  $ sh check.sh entailment exhaust
+  $ sh check.sh entailment no-reason
+  $ sh check.sh entailment protocol
+  $ sh check.sh countermodel control
+  $ sh check.sh countermodel retry
+  $ sh check.sh countermodel exhaust
+
 Test the transcript checker in isolation. Progress output and filenames
 must not supply fields missing from the inconclusive diagnostic.
 

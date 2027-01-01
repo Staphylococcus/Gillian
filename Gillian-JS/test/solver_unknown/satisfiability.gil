@@ -1,0 +1,8 @@
+spec assumeBound(x)
+[[ (x == #x) * types(#x: Num) ]]
+[[ (ret == 0) ]] normal
+proc assumeBound(x) {
+  assume (1701 <# x);
+  ret := 0;
+  return
+};
