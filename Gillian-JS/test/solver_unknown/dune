@@ -1,6 +1,7 @@
 (cram
  (deps
   production.gil
+  infeasible.gil
   matching.gil
   satisfiability.gil
   entailment.gil
