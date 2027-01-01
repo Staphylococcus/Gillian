@@ -25,8 +25,10 @@ val pp_pabs : Format.formatter -> abs_t -> unit
 (** [consume_pred ~maintain pred_state name args_opt ins f_eq] removes the
     predicate best matching the triple [(name, args_opt, ins)] using an equality
     function on values [f_eq]. It does so in place, and if maintain is true, the
-    predicate is matched but not actually removed from the state. *)
+    predicate is matched but not actually removed from the state. Use
+    [~outputs:`After_unfold] when unfolding may establish new output facts. *)
 val consume_pred :
+  ?outputs:[ `Immediate | `After_unfold ] ->
   maintain:bool ->
   t ->
   string ->

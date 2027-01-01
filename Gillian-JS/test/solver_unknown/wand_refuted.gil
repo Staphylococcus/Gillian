@@ -1,0 +1,11 @@
+(* The output still has to match after an undecided hint. *)
+abstract pred Have(t : Num);
+abstract pred Known(t : Num; x : Num);
+
+spec checkWand(x)
+[[ (x == #x) * types(#x: Num) * Have(1) -* Known(0, #x) ]]
+[[ Have(1) -* Known(0, 0) ]] normal
+proc checkWand(x) {
+  ret := x;
+  return
+};

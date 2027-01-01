@@ -1,0 +1,10 @@
+(* A real mismatch permits the second alternative. Uncertainty must stop. *)
+abstract pred Known(x : Num);
+
+spec checkCandidateChoice(x)
+[[ (x == #x) * types(#x: Num) * Known(#x) ]]
+[[ Known(0) ; (ret == #x) ]] normal
+proc checkCandidateChoice(x) {
+  ret := x;
+  return
+};

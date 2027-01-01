@@ -562,8 +562,7 @@ and match_assertion_safely
     (s : 's)
     (subst : SVal.SESubst.t)
     (step : MP.step) : ('s, 'err) Res_list.t * L.Report_id.t option =
-  try match_assertion' ops ~no_auto_fold s subst step
-  with err ->
+  let recover err =
     let () =
       L.verbose (fun m ->
           m
@@ -592,6 +591,15 @@ and match_assertion_safely
             Res_list.error_with other_error
     in
     (res_list, None)
+  in
+  let open Gillian_result.Exc in
+  try
+    with_check_context "matching" @@ fun () ->
+    match_assertion' ops ~no_auto_fold s subst step
+  with
+  (* Recovery would let the walker try another alternative. *)
+  | (Verification_inconclusive _ | Gillian_internal_error _) as e -> raise e
+  | err -> recover err
 
 and match_mp'
     (ops : ('s, 'err) ops)

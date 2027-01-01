@@ -1,0 +1,13 @@
+abstract pred Base(t : Num; x : Num, z : Num);
+nounfold pred Known(t : Num; x : Num, z : Num) : Base(t, x, z);
+spec checkBinding(x, y)
+[[ (x == #x) * (y == #y) * types(#x: Num, #y: Num) *
+   ((#x * #x) <=# 0) * ((#y * #y) <=# 0) *
+   Known(#x, #x, 1) * Known(#x, #x, 2) ]]
+[[ emp ]] normal
+proc checkBinding(x, y) {
+  unfold Known(#x, 0, #z);
+  assert (#z == 1);
+  ret := x;
+  return
+};

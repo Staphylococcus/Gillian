@@ -1,0 +1,14 @@
+(* After splitting Inner, packaging checks the output against 0. *)
+abstract pred Base(t : Num; x : Num);
+nounfold pred Lhs(t : Num, x : Num) : Base(t, x);
+nounfold pred Inner(t : Num; x : Num) : Base(t, x);
+nounfold pred Outer(t : Num) : Inner(t, 0);
+
+spec checkCandidate(x)
+[[ (x == #x) * types(#x: Num) ]]
+[[ emp ]] normal
+proc checkCandidate(x) {
+  package ( Lhs(1, #x) -* Outer(1) );
+  ret := x;
+  return
+};

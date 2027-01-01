@@ -105,8 +105,8 @@ let find (preds : t) (sel : abs_t -> bool) : abs_t option =
 let filter (preds : t) (sel : abs_t -> bool) : abs_t list =
   List.filter sel !preds
 
-(** TODO: EFICIENCY ISSUE!!! *)
 let consume_pred
+    ?(outputs = `Immediate)
     ~(maintain : bool)
     (preds : t)
     (name : string)
@@ -116,65 +116,8 @@ let consume_pred
   (* Auxiliary printers *)
   let lv_pp = Fmt.Dump.list Expr.pp in
   let lov_pp = Fmt.Dump.(list (option Expr.pp)) in
-  (* How many ins do we need to find *)
-  let ins_count = Containers.SI.cardinal ins in
-  (* How many outs do we know *)
-  let _, known_outs_count =
-    List.fold_left
-      (fun (i, acc) arg ->
-        if Containers.SI.mem i ins || Option.is_none arg then (i + 1, acc)
-        else (i + 1, acc + 1))
-      (0, 0) args
-  in
   L.verbose (fun fmt ->
       fmt "Preds.consume_pred: Looking for: %s%a" name lov_pp args);
-  (* Evaluate a candidate predicate with respect to the desired ins and outs and an equality function *)
-  let eval_cand_with_fun
-      (candidate : vt list)
-      (targets : vt option list)
-      (f_eq : vt -> vt -> bool) : bool * (int * int) =
-    let candidate = List.mapi (fun i cv -> (i, cv)) candidate in
-    let icount, ocount =
-      List.fold_left2
-        (fun (ic, oc) (i, cv) tv ->
-          match tv with
-          | None -> (ic, oc)
-          (* First check syntactic equality and only then try f_eq *)
-          | Some tv when (not (Expr.equal cv tv)) && not (f_eq cv tv) -> (ic, oc)
-          | _ -> if Containers.SI.mem i ins then (ic + 1, oc) else (ic, oc + 1))
-        (0, 0) candidate targets
-    in
-    let result = (icount = ins_count, (icount, ocount)) in
-    result
-  in
-  (* Sort the candidate predicates according to the number of ins matched,
-     and then the number of outs matched, in decreasing order of matches *)
-  let find_pred
-      (candidates : vt list list)
-      (targets : vt option list)
-      (f_eq : vt -> vt -> bool) =
-    List.fold_left
-      (fun (b', i', o', result) candidate ->
-        let ccurrent = (b', i', o', result) in
-        if i' = ins_count && o' = known_outs_count then ccurrent
-        else
-          let b, (i, o) =
-            try
-              (* In case something goes wrong with the evaluation, ignore *)
-              eval_cand_with_fun candidate targets f_eq
-            with _ -> (false, (0, 0))
-          in
-          let cnew = (b, i, o, candidate) in
-          match (b', b) with
-          | false, true -> cnew
-          | true, false -> ccurrent
-          | _ -> (
-              match (i > i', i' > i) with
-              | true, _ -> cnew
-              | _, true -> ccurrent
-              | _ -> if o > o' then cnew else ccurrent))
-      (false, 0, 0, []) candidates
-  in
   (* Frame off found predicate *)
   let frame_off name args =
     match maintain with
@@ -188,22 +131,15 @@ let consume_pred
       fmt "Found %d candidates: \n%a" (List.length candidates)
         Fmt.(list ~sep:(any "@\n") lv_pp)
         candidates);
-  let syntactic_result = find_pred candidates args Expr.equal in
-  match syntactic_result with
-  | true, _, o, syntactic_result when o = known_outs_count ->
-      frame_off name syntactic_result
-  | true, _, o, syntactic_result -> (
-      let semantic_result = find_pred candidates args f_eq in
-      match semantic_result with
-      | true, _, o', semantic_result ->
-          let result = if o >= o' then syntactic_result else semantic_result in
-          frame_off name result
-      | false, _, _, _ -> frame_off name syntactic_result)
-  | false, _, _, _ -> (
-      let semantic_result = find_pred candidates args f_eq in
-      match semantic_result with
-      | true, _, _, semantic_result -> frame_off name semantic_result
-      | false, _, _, _ -> None)
+  (* Preserve the predicate fallback when no argument guides lookup. *)
+  if Containers.SI.is_empty ins && List.for_all Option.is_none args then None
+  else
+    let rows = List.map (fun values -> (values, values)) candidates in
+    let selected =
+      Candidate_selection.select ~outputs ~args ~ins ~on_error:ignore
+        ~semantic_eq:f_eq rows
+    in
+    Option.bind selected (frame_off name)
 
 let subst_in_val (subst : st) (v : vt) : vt =
   SVal.SESubst.subst_in_expr subst ~partial:true v
