@@ -1,0 +1,11 @@
+(* Force a memory-level fold inside state-level postcondition matching.
+   A refutation allows the second alternative. An undecided check must stop. *)
+nounfold pred Nonpositive(x : Num) : (x <=# 0);
+
+spec checkAlternative(x)
+[[ (x == #x) * types(#x: Num) ]]
+[[ Nonpositive(#x) ; (ret == #x) ]] normal
+proc checkAlternative(x) {
+  ret := x;
+  return
+};

@@ -328,6 +328,10 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
             Expr.pp e msg (Fmt.Dump.list Expr.pp) ps);
       None
 
+  (* Direct matching in predicate actions bypasses the assertion walker. *)
+  let with_matching_context f =
+    Gillian_result.Exc.with_check_context "matching" f
+
   (* Mirrors [SState.assert_a]. *)
   let assert_pure (ms : mstate) (ps : Expr.t list) : bool =
     FOSolver.check_entailment Containers.SS.empty (full_pfs ms.pc) ps
@@ -751,13 +755,14 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
           | _ -> List.init n_outs (fun _ -> None)
         in
         let vs = List.map Option.some ins @ outs in
-        consume_upred ~no_auto_fold ms pname vs
+        consume_upred ~outputs:`Immediate ~no_auto_fold ms pname vs
     | Wand { lhs; rhs } -> consume_wand ms ~lname:lhs ~rname:rhs ins
 
   (** Consumes a user predicate. If the predicate is not "verbatim" in our set
       of preds, and it is not abstract and we are not in manual mode, we attempt
       to fold it. Mirrors the legacy state-level predicate consumption. *)
   and consume_upred
+      ~outputs
       ~(no_auto_fold : bool)
       (ms : mstate)
       (pname : string)
@@ -771,7 +776,7 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
     let pred_pure = pred_def.pred_pure in
     let preds_ref = Preds.init ms.st.preds in
     match
-      Preds.consume_pred ~maintain:pred_pure preds_ref pname vs
+      Preds.consume_pred ~outputs ~maintain:pred_pure preds_ref pname vs
         (Containers.SI.of_list (Pred.ins_indexes pred_def))
         (equals ms)
     with
@@ -804,7 +809,7 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
         in
         let consumed =
           List.concat_map
-            (fun folded -> consume_upred ~no_auto_fold folded pname vs)
+            (fun folded -> consume_upred ~outputs ~no_auto_fold folded pname vs)
             folded
         in
         (* One error for the whole fold, rather than one per failed attempt *)
@@ -1560,6 +1565,7 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
                     out_params
                 in
                 let+ state =
+                  with_matching_context @@ fun () ->
                   match_ins_outs_lists state old_subst step obtained expected
                 in
                 { state with subst = old_subst })
@@ -1919,7 +1925,10 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
                (Lazy.force (known_lvars ms)))
         in
         (* 3) We consume the predicate from the state. *)
-        let cons_res = consume_upred ~no_auto_fold:false ms pname vs in
+        let cons_res =
+          with_matching_context @@ fun () ->
+          consume_upred ~outputs:`After_unfold ~no_auto_fold:false ms pname vs
+        in
         let () =
           match (cons_res, !Config.under_approximation) with
           | [], false ->
@@ -1944,7 +1953,10 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
            logical variable nothing was known about is thereby bound. Those
            bindings are what the action returns, as they are only of use to the
            state above, which has to keep them from being simplified away. *)
-        let++ ms'', bound = assert_unfold_outs ~known ms'' pname es_outs vs' in
+        let++ ms'', bound =
+          with_matching_context @@ fun () ->
+          assert_unfold_outs ~known ms'' pname es_outs vs'
+        in
         (ms'', [ SLCmd.enc_bound_lvars (Containers.SS.elements bound) ])
     | Some (GUnfold pname) -> unfold_all ms pname |> no_rets
     | Some (Package { lhs; rhs }) ->

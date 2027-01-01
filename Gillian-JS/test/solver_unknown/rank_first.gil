@@ -1,0 +1,11 @@
+(* The bounds imply x = 0. Only Known(0, #x) can match the output. *)
+abstract pred Known(t : Num; x : Num);
+
+spec checkRank(x)
+[[ (x == #x) * types(#x: Num) * ((#x * #x) <=# 0) *
+   Known(0, #x) * Known(0, 1) ]]
+[[ Known(0, 0) ]] normal
+proc checkRank(x) {
+  ret := x;
+  return
+};

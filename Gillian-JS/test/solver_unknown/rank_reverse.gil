@@ -1,0 +1,11 @@
+(* The last two rows compare x and 0 in opposite orders. *)
+abstract pred Known(t : Num; y : Num, x : Num);
+
+spec checkReverse(x)
+[[ (x == #x) * types(#x: Num) *
+   Known(0, 1, #x) * Known(0, #x, #x) * Known(0, 0, 0) ]]
+[[ Known(0, 0, #x) ]] normal
+proc checkReverse(x) {
+  ret := x;
+  return
+};

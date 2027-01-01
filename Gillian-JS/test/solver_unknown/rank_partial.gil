@@ -1,0 +1,11 @@
+(* Both rows fail the first output regardless of the last hint. *)
+abstract pred Known(t : Num; y : Num, x : Num);
+
+spec checkRank(x)
+[[ (x == #x) * types(#x: Num) * ((#x * #x) <=# 0) *
+   Known(0, 1, 1) * Known(0, 1, #x) ]]
+[[ Known(0, 0, 0) ]] normal
+proc checkRank(x) {
+  ret := x;
+  return
+};

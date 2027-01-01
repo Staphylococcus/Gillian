@@ -1,0 +1,12 @@
+(* The bounds establish the input equality semantically. An undecided
+   output hint must keep that candidate for the required output check. *)
+abstract pred Known(t : Num; x : Num);
+
+spec checkHint(x, y)
+[[ (x == #x) * (y == #y) * types(#x: Num, #y: Num) *
+   (0 <=# #y) * (#y <=# 0) * Known(#y, #x) ]]
+[[ Known(0, 0) ]] normal
+proc checkHint(x, y) {
+  ret := x;
+  return
+};

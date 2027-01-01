@@ -1,0 +1,14 @@
+(* The second row wins the syntactic tie-break if x differs from 0,
+   and gains two points to the first row's one if x equals 0. *)
+abstract pred Base(t : Num; x : Num, y : Num, z : Num);
+nounfold pred Known(t : Num; x : Num, y : Num, z : Num) : Base(t, x, y, z);
+spec checkBinding(x, y)
+[[ (x == #x) * (y == #y) * types(#x: Num, #y: Num) *
+   ((#x * #x) <=# 0) * ((#y * #y) <=# 0) *
+   Known(#x, #x, #y, 1) * Known(#x, #x, #x, 0) ]]
+[[ Base(#x, #x, #x, 0) ]] normal
+proc checkBinding(x, y) {
+  unfold Known(#x, 0, 0, 0);
+  ret := x;
+  return
+};
