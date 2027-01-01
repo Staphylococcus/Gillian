@@ -1,0 +1,13 @@
+axiomatic spec choose(x)
+[[ (x == #arg) ]]
+[[ (1701 <# #arg) * (ret == 1) ; (ret == 0) ]] normal
+
+(* The concrete spec succeeds before the symbolic one reaches choose. *)
+spec checkChoice(x)
+[[ (x == #x) * types(#x: Num) ]]
+[[ (ret == 0) ]] normal;
+[[ (x == 0) ]] [[ (ret == 0) ]] normal
+proc checkChoice(x) {
+  ret := "choose"(x);
+  return
+};

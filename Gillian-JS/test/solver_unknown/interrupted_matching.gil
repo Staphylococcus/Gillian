@@ -1,0 +1,9 @@
+(* Gillian runs the concrete spec first. *)
+spec checkSquare(x)
+[[ (x == #x) * types(#x: Num) ]]
+[[ (0 <=# (#x * #x)) ]] normal;
+[[ (x == 0) ]] [[ (ret == 0) ]] normal
+proc checkSquare(x) {
+  ret := x;
+  return
+};

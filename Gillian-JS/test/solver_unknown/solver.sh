@@ -36,6 +36,8 @@ while IFS= read -r line; do
         echo reverse >> attempts
       fi
       if [ "$assertions" = "$target" ]; then
+        # A long-lived verifier can remove the injection between runs.
+        if [ "$mode" = exhaust ]; then read -r mode < mode; fi
         case "$mode" in
           protocol)
             echo malformed >> attempts

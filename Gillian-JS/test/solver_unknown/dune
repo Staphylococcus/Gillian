@@ -1,5 +1,14 @@
+(executable
+ (name interruption)
+ (libraries gillian verify js2jsil_lib semantics yojson))
+
 (cram
  (deps
+  interruption.exe
+  interruption.sh
+  prior.gil
+  interrupted_production.gil
+  interrupted_matching.gil
   production.gil
   infeasible.gil
   matching.gil

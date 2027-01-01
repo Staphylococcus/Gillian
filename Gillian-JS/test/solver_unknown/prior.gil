@@ -1,0 +1,6 @@
+spec prior(x)
+[[ (x == 0) ]] [[ (ret == 0) ]] normal
+proc prior(x) {
+  ret := x;
+  return
+};
