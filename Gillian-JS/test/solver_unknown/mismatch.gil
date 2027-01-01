@@ -1,0 +1,10 @@
+(* The first input rules this candidate out. The second input is irrelevant. *)
+abstract pred Known(t : Num, x : Num);
+
+spec checkMismatch(x)
+[[ (x == #x) * types(#x: Num) * Known(1, #x) ]]
+[[ Known(2, 0) ; (ret == #x) ]] normal
+proc checkMismatch(x) {
+  ret := x;
+  return
+};

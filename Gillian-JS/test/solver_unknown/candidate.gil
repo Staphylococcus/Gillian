@@ -1,0 +1,10 @@
+(* Looking up a stored predicate requires proving its input equal to 0. *)
+abstract pred Known(x : Num);
+
+spec checkCandidate(x)
+[[ (x == #x) * types(#x: Num) * Known(#x) ]]
+[[ Known(0) ]] normal
+proc checkCandidate(x) {
+  ret := x;
+  return
+};

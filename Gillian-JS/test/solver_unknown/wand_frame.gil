@@ -1,0 +1,13 @@
+(* The matching wand follows two others that the next assertions need. *)
+abstract pred Other(t : Num);
+abstract pred Have(t : Num);
+abstract pred Known(t : Num; x : Num);
+
+spec checkWand(x)
+[[ (x == #x) * types(#x: Num) * ((#x * #x) <=# 0) *
+   Other(1) -* Known(0, 0) * Have(1) -* Known(2, 0) * Have(1) -* Known(0, #x) ]]
+[[ Have(1) -* Known(0, 0) * Other(1) -* Known(0, 0) * Have(1) -* Known(2, 0) ]] normal
+proc checkWand(x) {
+  ret := x;
+  return
+};

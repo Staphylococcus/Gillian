@@ -1,0 +1,14 @@
+(* Selecting the wrong wand binds #z to 2 and breaks Check. *)
+abstract pred Have(t : Num);
+abstract pred Known(t : Num; x : Num, z : Num);
+abstract pred Check(t : Num);
+
+spec checkBinding(x, y)
+[[ (x == #x) * (y == #y) * types(#x: Num, #y: Num) *
+   ((#x * #x) <=# 0) * ((#y * #y) <=# 0) *
+   Have(1) -* Known(0, #x, 1) * Have(1) -* Known(0, #y, 2) * Check(1) ]]
+[[ Have(1) -* Known(0, 0, #z) * Check(#z) ]] normal
+proc checkBinding(x, y) {
+  ret := x;
+  return
+};

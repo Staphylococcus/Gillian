@@ -3,7 +3,19 @@
 # the selector and the real solver in a private working directory.
 set -eu
 read -r mode < mode
-read -r target < target
+case "$mode" in
+  restart-*)
+    if [ -s attempts ]; then
+      # Fail the replacement's first startup acknowledgement.
+      echo restart >> attempts
+      echo ')'
+      exit 0
+    fi
+    mode=${mode#restart-} ;;
+esac
+# An optional second assertion set records the reverse equality without
+# changing its reply.
+{ read -r target; read -r observe || observe=''; } < target
 assertions=
 injected=no
 
@@ -12,15 +24,26 @@ injected=no
 while IFS= read -r line; do
   case "$line" in
     '(reset)') assertions=; injected=no ;;
-    '(assert '*) assertions=$assertions$line ;;
+    '(assert '*)
+      assertions=$assertions$line
+      if [ "$mode" = batch-syntax ] && [ "$assertions" = "$target" ]; then
+        echo malformed >> attempts
+        line='(echo ")")'
+      fi ;;
     '(check-sat)')
       injected=no
+      if [ -n "$observe" ] && [ "$assertions" = "$observe" ]; then
+        echo reverse >> attempts
+      fi
       if [ "$assertions" = "$target" ]; then
         case "$mode" in
           protocol)
             echo malformed >> attempts
             line='(echo "malformed")' ;;
-          exhaust|retry|no-reason)
+          syntax)
+            echo malformed >> attempts
+            line='(echo ")")' ;;
+          exhaust|retry|no-reason|hint-only|two-hints)
             echo unknown >> attempts
             line='(echo "unknown")'
             injected=yes
@@ -33,6 +56,11 @@ while IFS= read -r line; do
         line='(echo "unsupported")'
       elif [ "$injected" = yes ]; then
         line='(echo "(:reason-unknown ""injected unknown"")")'
+        # Gillian requests a reason when the hint exhausts its retries.
+        case "$mode" in
+          two-hints) mode=hint-only ;;
+          hint-only) mode=control ;;
+        esac
       fi ;;
   esac
   printf '%s\n' "$line"

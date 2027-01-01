@@ -3,6 +3,42 @@
   production.gil
   infeasible.gil
   matching.gil
+  refuted.gil
+  alternative.gil
+  candidate.gil
+  candidate_choice.gil
+  mismatch.gil
+  hint.gil
+  wand.gil
+  wand_frame.gil
+  wand_refuted.gil
+  wand_input.gil
+  wand_binding.gil
+  wand_binding_repeat.gil
+  rank.gil
+  rank_choice.gil
+  rank_first.gil
+  rank_partial.gil
+  rank_partial_choice.gil
+  rank_duplicate.gil
+  rank_refuted.gil
+  rank_binding.gil
+  rank_binding_other.gil
+  rank_binding_repeat.gil
+  rank_binding_refuted.gil
+  rank_binding_third.gil
+  package_split.gil
+  unfold_repeated_score.gil
+  unfold_binding_repeat.gil
+  unfold_binding.gil
+  unfold_binding_other.gil
+  unfold_learned.gil
+  unfold_input.gil
+  rank_binding_syntax.gil
+  wand_binding_syntax.gil
+  rank_reverse.gil
+  rank_reverse_choice.gil
+  rank_reverse_first.gil
   satisfiability.gil
   entailment.gil
   countermodel.gil

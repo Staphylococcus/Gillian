@@ -1,0 +1,13 @@
+(* The third row can match independently of the first two. *)
+abstract pred Known(t : Num; x : Num, z : Num);
+abstract pred Check(t : Num);
+
+spec checkBinding(x, y)
+[[ (x == #x) * (y == #y) * types(#x: Num, #y: Num) *
+   ((#x * #x) <=# 0) * ((#y * #y) <=# 0) *
+   Known(0, #x, 1) * Known(0, #x, 2) * Known(0, #y, 3) * Check(1) ]]
+[[ Known(0, 0, #z) * Check(#z) ]] normal
+proc checkBinding(x, y) {
+  ret := x;
+  return
+};

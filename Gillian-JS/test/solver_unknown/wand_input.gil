@@ -1,0 +1,11 @@
+(* Even a left-hand output parameter is a required input to the wand. *)
+abstract pred Have(t : Num; x : Num);
+abstract pred Known(t : Num);
+
+spec checkWand(x)
+[[ (x == #x) * types(#x: Num) * Have(1, #x) -* Known(0) ]]
+[[ Have(1, 0) -* Known(0) ; (ret == #x) ]] normal
+proc checkWand(x) {
+  ret := x;
+  return
+};

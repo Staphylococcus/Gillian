@@ -328,6 +328,10 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
             Expr.pp e msg (Fmt.Dump.list Expr.pp) ps);
       None
 
+  (* Direct matching in predicate actions bypasses the assertion walker. *)
+  let with_matching_context f =
+    Gillian_result.Exc.with_check_context "matching" f
+
   (* Mirrors [SState.assert_a]. *)
   let assert_pure (ms : mstate) (ps : Expr.t list) : bool =
     FOSolver.check_entailment Containers.SS.empty (full_pfs ms.pc) ps
@@ -766,13 +770,14 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
           | _ -> List.init n_outs (fun _ -> None)
         in
         let vs = List.map Option.some ins @ outs in
-        consume_upred ~no_auto_fold ms pname vs
+        consume_upred ~outputs:`Immediate ~no_auto_fold ms pname vs
     | Wand { lhs; rhs } -> consume_wand ms ~lname:lhs ~rname:rhs ins
 
   (** Consumes a user predicate. If the predicate is not "verbatim" in our set
       of preds, and it is not abstract and we are not in manual mode, we attempt
       to fold it. Mirrors the legacy state-level predicate consumption. *)
   and consume_upred
+      ~outputs
       ~(no_auto_fold : bool)
       (ms : mstate)
       (pname : string)
@@ -786,7 +791,7 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
     let pred_pure = pred_def.pred_pure in
     let preds_ref = Preds.init ms.st.preds in
     match
-      Preds.consume_pred ~maintain:pred_pure preds_ref pname vs
+      Preds.consume_pred ~outputs ~maintain:pred_pure preds_ref pname vs
         (Containers.SI.of_list (Pred.ins_indexes pred_def))
         (equals ms)
     with
@@ -819,7 +824,7 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
         in
         let consumed =
           List.concat_map
-            (fun folded -> consume_upred ~no_auto_fold folded pname vs)
+            (fun folded -> consume_upred ~outputs ~no_auto_fold folded pname vs)
             folded
         in
         (* One error for the whole fold, rather than one per failed attempt *)
@@ -1560,6 +1565,7 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
                     out_params
                 in
                 let+ state =
+                  with_matching_context @@ fun () ->
                   match_ins_outs_lists state old_subst step obtained expected
                 in
                 { state with subst = old_subst })
@@ -1936,10 +1942,14 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
     then None
     else visit [] pred.pred_definitions
 
+  let consume_for_unfold ~no_auto_fold state pname vs =
+    with_matching_context @@ fun () ->
+    consume_upred ~outputs:`After_unfold ~no_auto_fold state pname vs
+
   let expose_and_unfold ms (target : Pred.t) vs_ins vs finish =
     let pname = target.pred_name in
     let consume state =
-      match consume_upred ~no_auto_fold:true state pname vs with
+      match consume_for_unfold ~no_auto_fold:true state pname vs with
       | [ Ok (state, outs) ] ->
           let subst =
             predicate_subst target (Pred.combine_ins_outs target vs_ins outs)
@@ -2019,6 +2029,7 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
         in
         let finish state outs =
           let++ state, bound =
+            with_matching_context @@ fun () ->
             assert_unfold_outs ~known state pname es_outs outs
           in
           (state, [ SLCmd.enc_bound_lvars (Containers.SS.elements bound) ])
@@ -2047,7 +2058,7 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
           finish ms'' vs'
         in
         let auto_fold state =
-          ordinary (consume_upred ~no_auto_fold:false state pname vs)
+          ordinary (consume_for_unfold ~no_auto_fold:false state pname vs)
         in
         if
           b
@@ -2056,7 +2067,7 @@ module Make (S : MonadicSMemory.S) (P : Expr.Printer) = struct
           || not (recovery_enabled ())
         then auto_fold ms
         else
-          match consume_upred ~no_auto_fold:true ms pname vs with
+          match consume_for_unfold ~no_auto_fold:true ms pname vs with
           | [ Error (MissingUPred _) ] -> (
               let results = auto_fold (copy_mstate ms) in
               match results with

@@ -246,6 +246,17 @@ let solver =
 let cmd s = ack_command !solver s
 let reset = list [ atom "reset" ]
 
+(* Simple_smt reads replies with Sexplib.Sexp.scan_sexp_opt. Invalid syntax
+   raises Failure before we can inspect the response or read the heartbeat.
+   Treat the stream as unusable even if a matcher could recover a Failure. *)
+let solver_io f =
+  try f () with
+  | Sys_error s -> Fmt.error "Error when calling SMT solver: %s" s
+  | (Failure _ | Parsing.Parse_error | Sexplib.Sexp.Parse_error _ | End_of_file)
+    as e ->
+      Fmt.error "SMT failure while reading solver reply: %s"
+        (Printexc.to_string e)
+
 let rec init_solver () =
   let z3 =
     try new_solver z3
@@ -256,32 +267,42 @@ let rec init_solver () =
       in
       raise (Gillian_result.Exc.Gillian_error (OperationError msg))
   in
-  let command = protected_command z3 in
-  let () = solver := { z3 with command } in
-  (* Configuration *)
-  let () =
-    z3_config |> List.iter (fun (k, v) -> cmd (set_option (":" ^ k) v))
-  in
-  ()
+  (* A broken replacement solver must not recursively restart itself. *)
+  let configuring = { z3 with command = protected_command ~restart:false z3 } in
+  List.iter
+    (fun (k, v) -> ack_command configuring (set_option (":" ^ k) v))
+    z3_config;
+  solver := { z3 with command = protected_command ~restart:true z3 }
 
-and protected_command solver s =
+and solver_failure ~restart msg =
+  let fault = Gillian_result.Exc.internal_error msg in
+  Logging.normal (fun m -> m "%s" msg);
+  (* Restart is best effort. Even the replacement's initial handshake
+     can fail before [protected_command] takes over. Never let that
+     exception replace the fault or reuse the damaged stream. *)
+  if restart then (
+    try init_solver ()
+    with e ->
+      let unavailable _ = raise fault in
+      solver :=
+        { !solver with command = unavailable; raw_command = unavailable };
+      Logging.normal (fun m ->
+          m "Solver restart failed: %s" (Printexc.to_string e)));
+  fault
+
+and protected_command ~restart solver s =
   let open Sexplib in
-  let open Gillian_result.Exc in
   let res =
-    try
-      let r = solver.command s in
-      (* Perform a "heartbeat" after each command so we know ASAP if the solver died *)
-      match solver.raw_command "(echo \"gillian\")" with
-      | Sexp.Atom "gillian" -> Ok r
-      | s -> Fmt.error "SMT heartbeat gave unexpected result: %a" Sexp.pp_hum s
-    with Sys_error s -> Fmt.error "Error when calling SMT solver: %s" s
+    solver_io @@ fun () ->
+    let r = solver.command s in
+    (* Perform a "heartbeat" after each command so we know ASAP if the solver died *)
+    match solver.raw_command "(echo \"gillian\")" with
+    | Sexp.Atom "gillian" -> Ok r
+    | s -> Fmt.error "SMT heartbeat gave unexpected result: %a" Sexp.pp_hum s
   in
   match res with
   | Ok r -> r
-  | Error msg ->
-      Logging.normal (fun m -> m "%s" msg);
-      init_solver ();
-      raise (internal_error msg)
+  | Error msg -> raise (solver_failure ~restart msg)
 
 (** Sends commands that answer [success], like [cmd], but without waiting for
     each answer before sending the next command: a round trip per command was
@@ -295,40 +316,35 @@ let cmds =
   let max_batch = 1000 in
   let send_batch cs =
     let open Sexplib in
-    let open Gillian_result.Exc in
     let text = String.concat "\n" (List.map Sexp.to_string_hum cs) in
     let res =
-      try
-        let first = !solver.raw_command (text ^ "\n(echo \"gillian\")") in
-        (* The following answers are already on their way: sending an empty
-           line only lets us read them. *)
-        let next () = !solver.raw_command "" in
-        let rec read_answers unexpected ans = function
-          | [] -> (
-              match ans with
-              | Sexp.Atom "gillian" -> Ok unexpected
-              | s ->
-                  Fmt.error "SMT heartbeat gave unexpected result: %a"
-                    Sexp.pp_hum s)
-          | _ :: cs ->
-              let unexpected =
-                match (unexpected, ans) with
-                | None, Sexp.Atom "success" -> None
-                | None, ans -> Some ans
-                | Some _, _ -> unexpected
-              in
-              read_answers unexpected (next ()) cs
-        in
-        read_answers None first cs
-      with Sys_error s -> Fmt.error "Error when calling SMT solver: %s" s
+      solver_io @@ fun () ->
+      let first = !solver.raw_command (text ^ "\n(echo \"gillian\")") in
+      (* The remaining answers are already on their way. Sending an
+           empty line only lets us read them. *)
+      let next () = !solver.raw_command "" in
+      let rec read_answers unexpected ans = function
+        | [] -> (
+            match ans with
+            | Sexp.Atom "gillian" -> Ok unexpected
+            | s ->
+                Fmt.error "SMT heartbeat gave unexpected result: %a" Sexp.pp_hum
+                  s)
+        | _ :: cs ->
+            let unexpected =
+              match (unexpected, ans) with
+              | None, Sexp.Atom "success" -> None
+              | None, ans -> Some ans
+              | Some _, _ -> unexpected
+            in
+            read_answers unexpected (next ()) cs
+      in
+      read_answers None first cs
     in
     match res with
     | Ok None -> ()
     | Ok (Some ans) -> raise (UnexpectedSolverResponse ans)
-    | Error msg ->
-        Logging.normal (fun m -> m "%s" msg);
-        init_solver ();
-        raise (internal_error msg)
+    | Error msg -> raise (solver_failure ~restart:true msg)
   in
   let rec loop = function
     | [] -> ()

@@ -1,0 +1,12 @@
+(* The last two rows ask the same equality. A later refutation settles it
+   even when neither row wins the tie. *)
+abstract pred Known(t : Num; x : Num);
+
+spec checkRank(x)
+[[ (x == #x) * types(#x: Num) *
+   Known(0, 1) * Known(0, #x) * Known(0, #x) ]]
+[[ Known(0, 0) ]] normal
+proc checkRank(x) {
+  ret := x;
+  return
+};

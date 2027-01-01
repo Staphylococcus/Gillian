@@ -1,0 +1,12 @@
+(* Neither row can establish the shared output. *)
+abstract pred Known(t : Num; x : Num, z : Num);
+abstract pred Check(t : Num);
+
+spec checkBinding(x)
+[[ (x == #x) * types(#x: Num) *
+   Known(0, #x, 1) * Known(0, #x, 2) * Check(1) ]]
+[[ Known(0, 0, #z) * Check(#z) ]] normal
+proc checkBinding(x) {
+  ret := x;
+  return
+};

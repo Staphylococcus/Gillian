@@ -1,0 +1,9 @@
+nounfold pred Known(t : Num) : (t <=# 0);
+spec checkCandidate(x)
+[[ (x == #x) * types(#x: Num) * Known(#x) ]]
+[[ emp ]] normal
+proc checkCandidate(x) {
+  unfold Known(0);
+  ret := x;
+  return
+};
