@@ -238,6 +238,12 @@ and produce_asrt_list
     (subst : SVal.SESubst.t)
     (sas : Asrt.t) : ('s, 'err) Res_list.t =
   let open Res_list.Syntax in
+  let open Gillian_result.Exc in
+  let admissible context state =
+    with_check_context context @@ fun () ->
+    ops.assume_pure ~time:"Produce: final check" ~production:false state
+      [ Expr.true_ ]
+  in
   let other_state_err msg = Res_list.error_with (ops.mk_other_err msg) in
   let () =
     SVal.SESubst.iter subst (fun v value ->
@@ -247,27 +253,25 @@ and produce_asrt_list
     List.fold_left
       (fun intermediate_states asrt ->
         let** intermediate_state = intermediate_states in
-        try produce_assertion ops intermediate_state subst asrt
-        with e ->
-          let admissible =
-            ops.assume_pure ~time:"Produce: final check" ~production:false
-              intermediate_state [ Expr.true_ ]
-          in
-          if !Config.delay_entailment && Option.is_none admissible then (
-            L.verbose (fun fmt ->
-                fmt "Production exception due to delayed entailment, survived.");
-            other_state_err "Production Exception")
-          else raise e)
+        try
+          with_check_context "production assertion" @@ fun () ->
+          produce_assertion ops intermediate_state subst asrt
+        with
+        | (Verification_inconclusive _ | Gillian_internal_error _) as e ->
+            raise e
+        | e ->
+            let state = admissible "production recovery" intermediate_state in
+            if !Config.delay_entailment && Option.is_none state then (
+              L.verbose (fun fmt ->
+                  fmt
+                    "Production exception due to delayed entailment, survived.");
+              other_state_err "Production Exception")
+            else raise e)
       (Res_list.return s) sas
   in
   let s = ops.copy s in
-  let admissible =
-    L.verbose (fun fmt -> fmt "Produce: final check");
-    try
-      ops.assume_pure ~time:"Produce: final check" ~production:false s
-        [ Expr.true_ ]
-    with _ -> None
-  in
+  L.verbose (fun fmt -> fmt "Produce: final check");
+  let admissible = admissible "production final admissibility" s in
   L.verbose (fun fmt -> fmt "Concluded final check");
   match admissible with
   | None ->

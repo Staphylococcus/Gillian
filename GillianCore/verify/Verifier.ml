@@ -941,10 +941,17 @@ struct
   let handle_inconclusive f =
     try f ()
     with
-    | Gillian_result.Exc.Verification_inconclusive { target; check; reason } ->
+    | Gillian_result.Exc.Verification_inconclusive
+        { target; context; check; reason }
+    ->
       reset ();
       let target =
         Option.fold ~none:"" ~some:(fun name -> " in " ^ name) target
+      in
+      let check =
+        match context with
+        | None -> check
+        | Some operation -> Fmt.str "%s (%s)" operation check
       in
       let reason =
         Option.value reason ~default:"solver returned unknown after retries"

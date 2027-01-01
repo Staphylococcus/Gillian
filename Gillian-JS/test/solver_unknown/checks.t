@@ -3,6 +3,12 @@ and preserve the decisive verdict, including both outcomes of checkChoice.
 
   $ sh check.sh production control
   $ SMT_TIMEOUT=1000 sh check.sh production retry
+  $ sh check.sh production exhaust
+  $ sh check.sh production no-reason
+  $ sh check.sh production protocol
+  $ sh check.sh infeasible control
+  $ sh check.sh infeasible retry
+  $ sh check.sh infeasible exhaust
   $ sh check.sh matching control
   $ SMT_TIMEOUT=1000 sh check.sh matching retry
 
@@ -45,9 +51,7 @@ must not supply fields missing from the inconclusive diagnostic.
   $ diagnostic production checkChoice 'in checkChoice at production.gil:8' 2>/dev/null
   [1]
 
-The two remaining contract checks expect exit 124, the target, the check
-and the solver reason. Run them separately until the corresponding handler
-propagates uncertainty, then add each command to the tests above.
+Run the matching contract separately until its handler propagates
+uncertainty, then add the command to the tests above.
 
-Run sh check.sh production exhaust
 Run sh check.sh matching exhaust

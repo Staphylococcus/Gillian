@@ -1,0 +1,12 @@
+(* Only a decisive UNSAT answer can rule out the return of 1. *)
+axiomatic spec choose(x)
+[[ (x == #arg) ]]
+[[ ((#arg * #arg) <# 0) * (ret == 1) ; (ret == 0) ]] normal
+
+spec checkInfeasible(x)
+[[ (x == #x) * types(#x: Num) ]]
+[[ (ret == 0) ]] normal
+proc checkInfeasible(x) {
+  ret := "choose"(x);
+  return
+};
