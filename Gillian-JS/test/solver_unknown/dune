@@ -1,2 +1,10 @@
 (cram
- (deps production.gil matching.gil solver.sh check.sh %{bin:gillian-js}))
+ (deps
+  production.gil
+  matching.gil
+  satisfiability.gil
+  entailment.gil
+  countermodel.gil
+  solver.sh
+  check.sh
+  %{bin:gillian-js}))

@@ -938,12 +938,28 @@ struct
     ResultsDir.write_verif_results cur_source_files call_graph ~diff:""
       global_results
 
+  let handle_inconclusive f =
+    try f ()
+    with
+    | Gillian_result.Exc.Verification_inconclusive { target; check; reason } ->
+      reset ();
+      let target =
+        Option.fold ~none:"" ~some:(fun name -> " in " ^ name) target
+      in
+      let reason =
+        Option.value reason ~default:"solver returned unknown after retries"
+      in
+      Gillian_result.operation_error
+        (Fmt.str "Verification inconclusive%s during %s (%s)" target check
+           reason)
+
   let verify_prog
       ~(init_data : State.init_data)
       (prog : prog_t)
       (incremental : bool)
       (source_files : SourceFiles.t option) : unit Gillian_result.t =
     L.Phase.with_normal ~title:"Program verification" @@ fun () ->
+    handle_inconclusive @@ fun () ->
     let open ResultsDir in
     let open ChangeTracker in
     if incremental && prev_results_exist () then (

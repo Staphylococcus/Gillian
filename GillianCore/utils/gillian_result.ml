@@ -130,6 +130,17 @@ module Exc = struct
 
   exception Gillian_error of Error.t
 
+  exception
+    Verification_inconclusive of {
+      target : string option;
+      check : string;
+      reason : string option;
+    }
+
+  let inconclusive ~check reason =
+    (* [with_target] restores the caller's target as the stack unwinds. *)
+    Verification_inconclusive { target = !current_target; check; reason }
+
   let () =
     Printexc.register_printer @@ function
     | Gillian_error e -> Some (Error.show e)
