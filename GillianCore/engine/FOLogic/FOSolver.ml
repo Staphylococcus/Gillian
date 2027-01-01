@@ -43,7 +43,7 @@ let check_satisfiability_with_model (fs : Expr.t list) (gamma : Type_env.t) :
      query we cannot encode or decide simply yields no model. *)
   let model =
     try Smt.check_sat fs gamma_tbl
-    with Smt.SMT_error _ | Smt.SMT_unknown ->
+    with Smt.SMT_error _ | Smt.SMT_unknown | Smt.Unknown_after_retries _ ->
       L.normal (fun m ->
           m "check_satisfiability_with_model: could not decide query, no model");
       None
@@ -96,9 +96,11 @@ let check_satisfiability
   else if Expr.Set.mem Expr.false_ fs then false
   else
     let result =
-      try Smt.is_sat fs (Type_env.as_hashtbl gamma)
-      with Smt.SMT_error _ | Smt.SMT_unknown ->
-        if !Config.under_approximation then false else raise Smt.SMT_unknown
+      try Smt.is_sat fs (Type_env.as_hashtbl gamma) with
+      | Smt.Unknown_after_retries reason ->
+          raise (Gillian_result.Exc.inconclusive ~check:"satisfiability" reason)
+      | Smt.SMT_error _ | Smt.SMT_unknown ->
+          if !Config.under_approximation then false else raise Smt.SMT_unknown
     in
     (* if time <> "" then
        Utils.Statistics.update_statistics ("FOS: CheckSat: " ^ time)
@@ -206,9 +208,7 @@ let check_entailment
       let formulae = PFS.of_list (right_f :: (left_fs @ [] (* axioms *))) in
       let _ = Simplifications.simplify_pfs_and_gamma formulae gamma_left in
 
-      (* An entailment we cannot encode or decide is one we cannot prove:
-         report "not entailed", the sound answer both over- and
-         under-approximately. *)
+      (* An undecided refutation gives no verdict on the entailment. *)
       let ret =
         match
           Smt.check_sat
@@ -223,6 +223,8 @@ let check_entailment
                          m "Here's the model:\n%a" Smt.pp_sexp model))
             in
             Option.is_none model
+        | exception Smt.Unknown_after_retries reason ->
+            raise (Gillian_result.Exc.inconclusive ~check:"entailment" reason)
         | exception (Smt.SMT_error _ | Smt.SMT_unknown) ->
             L.normal (fun m ->
                 m "Entailment could not be decided, reporting not entailed");

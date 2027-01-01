@@ -1,0 +1,19 @@
+(* Each literal false fails before SMT. Only the diagnostic model lookup
+   queries the empty context. The second test exercises the same cache key. *)
+spec firstFailure()
+[[ emp ]]
+[[ emp ]] normal
+proc firstFailure() {
+  assert (false);
+  ret := 0;
+  return
+};
+
+spec secondFailure()
+[[ emp ]]
+[[ emp ]] normal
+proc secondFailure() {
+  assert (false);
+  ret := 0;
+  return
+};

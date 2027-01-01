@@ -51,6 +51,7 @@ let attempts =
 let () = Sys.(set_signal sigpipe Signal_ignore)
 
 exception SMT_unknown
+exception Unknown_after_retries of string option
 
 let pp_sexp = Sexplib.Sexp.pp_hum
 let ( <| ) constr e = app constr [ e ]
@@ -1795,6 +1796,15 @@ let attempt_options (seed, timeout) =
     set_option ":timeout" (string_of_int timeout);
   ]
 
+let reason_unknown () =
+  match !solver.command (list [ atom "get-info"; atom ":reason-unknown" ]) with
+  | Sexplib.Sexp.List [ Atom ":reason-unknown"; Atom reason ] -> (
+      match String.trim reason with
+      | "" | "unknown" -> None
+      | reason -> Some reason)
+  | Atom "unsupported" -> None
+  | response -> raise (UnexpectedSolverResponse response)
+
 let exec_sat' (fs : Expr.Set.t) (gamma : typenv) : sexp option =
   let () =
     L.verbose (fun m ->
@@ -1842,6 +1852,8 @@ let exec_sat' (fs : Expr.Set.t) (gamma : typenv) : sexp option =
     match result with
     | Unknown ->
         if !Config.under_approximation then raise SMT_unknown
+        else if Exec_mode.is_verification_exec !Config.current_exec_mode then
+          raise (Unknown_after_retries (reason_unknown ()))
         else
           let additional_data =
             [

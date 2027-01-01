@@ -1,0 +1,6 @@
+lemma squareLemma(x)
+[[ types(#x: Num) ]]
+[[ emp ]]
+[*
+  assert (0 <=# (#x * #x))
+*]

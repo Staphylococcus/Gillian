@@ -8,7 +8,7 @@ assertions=
 injected=no
 
 # Use SMT-LIB echo so Z3 emits the injected replies in protocol order.
-# Both fixtures use a single one-line assertion between resets.
+# Match the entire assertion set, including the empty model query.
 while IFS= read -r line; do
   case "$line" in
     '(reset)') assertions=; injected=no ;;
@@ -17,7 +17,10 @@ while IFS= read -r line; do
       injected=no
       if [ "$assertions" = "$target" ]; then
         case "$mode" in
-          exhaust|retry)
+          protocol)
+            echo malformed >> attempts
+            line='(echo "malformed")' ;;
+          exhaust|retry|no-reason)
             echo unknown >> attempts
             line='(echo "unknown")'
             injected=yes
@@ -26,7 +29,9 @@ while IFS= read -r line; do
         esac
       fi ;;
     '(get-info :reason-unknown)')
-      if [ "$injected" = yes ]; then
+      if [ "$injected" = yes ] && [ "$mode" = no-reason ]; then
+        line='(echo "unsupported")'
+      elif [ "$injected" = yes ]; then
         line='(echo "(:reason-unknown ""injected unknown"")")'
       fi ;;
   esac
